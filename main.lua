@@ -11,8 +11,8 @@
 -- ═══════════════════════════════════════════════════════
 -- 1. KONFIGURASI — WAJIB EDIT DI SINI
 -- ═══════════════════════════════════════════════════════
-local GITHUB_USER = "USERNAME"          -- ← GANTI INI (contoh: "ralz123")
-local GITHUB_REPO = "Deadrails"         -- ← nama repo kamu
+local GITHUB_USER = "watieko265-create"          -- ← GANTI INI (contoh: "ralz123")
+local GITHUB_REPO = "Scriptdesdrails"         -- ← nama repo kamu
 local GITHUB_BRANCH = "main"            -- ← branch (biasanya "main")
 
 -- ═══════════════════════════════════════════════════════
