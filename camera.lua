@@ -1,525 +1,65 @@
 --========================================================
--- features/aimlock.lua | DRX HUB V5.0
--- Fitur: Aimlock Senjata — titik merah di target depan + penyesuaian halus ke kepala
--- ToggleKey: "AimLock" (sesuai ui.lua)
+-- features/camera.lua | DRX HUB V5.0 | Fitur: Kamera Ketiga
+-- Connect ke hub via _G.DRX (HandleToggle + Notify)
 --========================================================
 
-local DRX = _G.DRX
-if not DRX then
-	warn("[DRX][aimlock] core.lua belum di-load.")
-	return
+local Players    = game:GetService("Players")
+local RunService = game:GetService("RunService")
+
+local DRX = _G.DRX or {}
+_G.DRX = DRX
+
+local Player = DRX.Player or Players.LocalPlayer
+
+DRX.ToggleHandlers = DRX.ToggleHandlers or {}
+DRX.ToggleState    = DRX.ToggleState or {}
+
+if not DRX.HandleToggle then
+	DRX.HandleToggle = function(key, state)
+		local handler = DRX.ToggleHandlers[key]
+		if handler then
+			local ok, result = pcall(handler, state)
+			if not ok then
+				warn("[DRX] Error handler '" .. tostring(key) .. "': " .. tostring(result))
+				return false
+			end
+			if result == false then return false end
+		end
+		return true
+	end
 end
 
-local Players = game:GetService("Players")
-local RunService = DRX.RunService or game:GetService("RunService")
-local UIS = game:GetService("UserInputService")
-
-local LocalPlayer = DRX.Player or Players.LocalPlayer
-
 -- ═══════════════════════════════════════════════════════
--- KONFIGURASI
+-- KONFIGURASI & STATE KAMERA KETIGA
 -- ═══════════════════════════════════════════════════════
 local CONFIG = {
-	MaxRange = 185,                 -- jarak maksimum target di depan (stud)
-	MaxFovDegrees = 58,             -- batas sudut pencarian target di depan layar
-	UnlockFovDegrees = 78,          -- batas sudut lebih longgar agar lock tidak mudah lepas saat gerak/perang
-	PreferFrontConeDegrees = 28,    -- prioritas kuat untuk musuh yang ada di depan layar
-	Smoothness = 0.85,              -- 0.82 - 0.92: mengarah halus tanpa getar
-	MaxTurnSpeedDegPerSec = 240,    -- kecepatan putar maksimum per detik saat menyesuaikan ke kepala
-	HeadVerticalOffset = 0.18,      -- penyesuaian vertikal halus ke area kepala (stud)
-	DeadzoneDegrees = 0.25,         -- ambang sudut kecil agar titik lock tetap stabil di kepala
-
-	RequireGunEquipped = true,      -- aktif saat memegang senjata tembakan
-	TrackTargetOnScreen = true,     -- titik merah mengikuti posisi kepala target yang terkunci
-	KeepLevelHorizon = true,        -- menjaga horizon kamera tetap tegak (anti-miring)
-
-	GunKeywords = {
-		"gun", "revolver", "pistol", "shotgun", "rifle", "sniper", "carbine",
-		"smg", "ar", "musket", "blaster", "launcher", "ammo", "firearm",
-	},
-
-	-- Titik merah bidikan
-	CrosshairSize = 10,
-	CrosshairColor = Color3.fromRGB(255, 35, 35),
-	CrosshairIdleColor = Color3.fromRGB(190, 60, 60),
-	CrosshairOutline = Color3.fromRGB(255, 255, 255),
-
-	-- "screen-center" (paling cocok untuk bidik lawan di depan) atau "distance"
-	TargetPriority = "screen-center",
-	IgnoreTeam = true,
-	IgnoreDead = true,
-	IgnoreNPC = false,
-	FilterFriendlyNPC = true,
-	FriendlyNpcKeywords = {
-		"banker", "shop", "merchant", "vendor", "villager", "civilian", "npc_friend", "friendly",
-	},
-	NpcScanInterval = 0.3,
-	MaxScanNodes = 3500,
+	MinZoom  = 8,
+	MaxZoom  = 18,
+	BindName = "DRX_CamLock",
 }
 
--- ═══════════════════════════════════════════════════════
--- STATE
--- ═══════════════════════════════════════════════════════
-local Runtime = {
-	on = false,
-	crosshairGui = nil,
-	crosshairDot = nil,
-	renderBindName = "DRX_Aimlock_Target",
-	lastTargetName = "",
-	lockedChar = nil,
-	cachedNpcs = {},
-	lastNpcScan = 0,
-	charAddedConn = nil,
-	inputConn = nil,
-	lastManualLookTime = 0,
-	manualLookHoldSec = 0.05,       -- jeda sangat singkat agar kamera tetap mengikuti target saat perang
-}
+local camLocked = false
+local savedMode, savedMin, savedMax
+local charAddedConn = nil
 
--- ═══════════════════════════════════════════════════════
--- HELPER — KARAKTER & SENJATA
--- ═══════════════════════════════════════════════════════
-local function getMyChar()
-	local c = LocalPlayer and LocalPlayer.Character
-	if c then
-		return c, c:FindFirstChild("HumanoidRootPart"), c:FindFirstChildOfClass("Humanoid")
-	end
-	return nil, nil, nil
+local function getHumanoid(char)
+	if not char then return nil end
+	return char:FindFirstChildOfClass("Humanoid")
 end
 
-local function isGunTool(tool)
-	if not tool or not tool:IsA("Tool") then return false end
-
-	if tool:GetAttribute("Ammo") ~= nil or tool:GetAttribute("MaxAmmo") ~= nil or tool:GetAttribute("Clip") ~= nil then
-		return true
-	end
-
-	local nameLow = string.lower(tool.Name or "")
-	for _, kw in ipairs(CONFIG.GunKeywords) do
-		if nameLow:find(kw, 1, true) then
-			return true
-		end
-	end
-
-	for _, desc in ipairs(tool:GetDescendants()) do
-		if desc:IsA("StringValue") or desc:IsA("NumberValue") or desc:IsA("IntValue") then
-			local dLow = string.lower(desc.Name)
-			if dLow:find("ammo", 1, true) or dLow:find("firemode", 1, true) or dLow:find("recoil", 1, true) then
-				return true
-			end
-		end
-	end
-
-	return false
-end
-
-local function hasEquippedGun()
-	if not CONFIG.RequireGunEquipped then
-		return true
-	end
-	local char = getMyChar()
-	if not char then return false end
-
-	for _, child in ipairs(char:GetChildren()) do
-		if isGunTool(child) then
-			return true
-		end
-	end
-
-	return false
-end
-
--- ═══════════════════════════════════════════════════════
--- HELPER — CARI TARGET KEPALA DI DEPAN
--- ═══════════════════════════════════════════════════════
-local function isSameTeam(player)
-	if not CONFIG.IgnoreTeam or not LocalPlayer then return false end
-	local ok, same = pcall(function()
-		return player.Team ~= nil and LocalPlayer.Team ~= nil and player.Team == LocalPlayer.Team
-	end)
-	return ok and same
-end
-
-local function isFriendlyNpc(model)
-	if not CONFIG.FilterFriendlyNPC then return false end
-
-	if model:GetAttribute("Friendly") == true or model:GetAttribute("Hostile") == false then
-		return true
-	end
-
-	local nameLow = string.lower(model.Name or "")
-	for _, kw in ipairs(CONFIG.FriendlyNpcKeywords) do
-		if nameLow:find(kw, 1, true) then
-			return true
-		end
-	end
-
-	return false
-end
-
-local function isValidTarget(char, hum)
-	if not char or not char.Parent or not hum or not hum.Parent then return false end
-	if LocalPlayer and char == LocalPlayer.Character then return false end
-	if CONFIG.IgnoreDead and hum.Health <= 0 then return false end
-
-	local targetPlayer = Players:GetPlayerFromCharacter(char)
-	if targetPlayer then
-		if LocalPlayer and targetPlayer == LocalPlayer then return false end
-		if isSameTeam(targetPlayer) then return false end
-		return true
-	end
-
-	if CONFIG.IgnoreNPC then return false end
-	if isFriendlyNpc(char) then return false end
-
-	return true
-end
-
-local function getHeadAimPoint(char)
-	local head = char:FindFirstChild("Head")
-	if head and head:IsA("BasePart") then
-		return head, head.Position + Vector3.new(0, CONFIG.HeadVerticalOffset, 0)
-	end
-
-	local hrp = char:FindFirstChild("HumanoidRootPart") or char.PrimaryPart
-	if hrp and hrp:IsA("BasePart") then
-		return hrp, hrp.Position + Vector3.new(0, 1.5 + CONFIG.HeadVerticalOffset, 0)
-	end
-
-	return nil, nil
-end
-
-local function refreshNpcCache(myChar)
-	local now = os.clock()
-	if now - Runtime.lastNpcScan < CONFIG.NpcScanInterval then
-		return
-	end
-	Runtime.lastNpcScan = now
-
-	local list = {}
-	local ok, desc = pcall(function() return workspace:GetDescendants() end)
-	if ok and type(desc) == "table" then
-		local limit = math.min(#desc, CONFIG.MaxScanNodes)
-		for i = 1, limit do
-			local obj = desc[i]
-			if obj:IsA("Model") and (not myChar or not obj:IsDescendantOf(myChar)) then
-				if not Players:GetPlayerFromCharacter(obj) then
-					local hum = obj:FindFirstChildOfClass("Humanoid")
-					if hum then
-						table.insert(list, { model = obj, hum = hum })
-					end
-				end
-			end
-		end
-	end
-	Runtime.cachedNpcs = list
-end
-
-local function findNearestHeadTarget()
-	local myChar, myHrp = getMyChar()
-	local cam = workspace.CurrentCamera
-	if not myChar or not myHrp or not cam then return nil end
-
-	local myPos = myHrp.Position
-	local camPos = cam.CFrame.Position
-	local camLook = cam.CFrame.LookVector
-	local vp = cam.ViewportSize
-	local screenCenter = Vector2.new(vp.X * 0.5, vp.Y * 0.5)
-
-	local best = nil
-	local bestMetric = math.huge
-
-	local function evaluateCandidate(char, hum)
-		if not isValidTarget(char, hum) then return end
-		local aimPart, aimPos = getHeadAimPoint(char)
-		if not aimPart or not aimPos then return end
-
-		local dist = (aimPos - myPos).Magnitude
-		if dist > CONFIG.MaxRange then return end
-
-		local toTarget = aimPos - camPos
-		if toTarget.Magnitude < 0.25 then return end
-
-		local angleDeg = math.deg(math.acos(math.clamp(camLook:Dot(toTarget.Unit), -1, 1)))
-		local fovLimit = (char == Runtime.lockedChar) and CONFIG.UnlockFovDegrees or CONFIG.MaxFovDegrees
-		if angleDeg > fovLimit then return end
-
-		local screenPos, onScreen = cam:WorldToViewportPoint(aimPos)
-		if screenPos.Z <= 0 then return end
-
-		-- Izinkan posisi layar sedikit di luar tepi viewport selama masih dalam sudut unlock
-		local clampedX = math.clamp(screenPos.X, 0, vp.X)
-		local clampedY = math.clamp(screenPos.Y, 0, vp.Y)
-		local centerDist = (Vector2.new(clampedX, clampedY) - screenCenter).Magnitude
-		local offScreenPenalty = (not onScreen) and 220 or 0
-		local frontPenalty = (angleDeg > CONFIG.PreferFrontConeDegrees) and 260 or 0
-		local stickBonus = (char == Runtime.lockedChar) and -120 or 0
-
-		local metric
-		if CONFIG.TargetPriority == "distance" then
-			metric = dist + (angleDeg * 1.1) + frontPenalty + offScreenPenalty + stickBonus
-		else
-			metric = centerDist + (dist * 0.7) + frontPenalty + offScreenPenalty + stickBonus
-		end
-
-		if metric < bestMetric then
-			bestMetric = metric
-			best = {
-				char = char,
-				hum = hum,
-				head = aimPart,
-				aimPos = aimPos,
-				screenPos = Vector2.new(clampedX, clampedY),
-				dist = dist,
-				name = char.Name,
-			}
-		end
-	end
-
-	for _, plr in ipairs(Players:GetPlayers()) do
-		if plr ~= LocalPlayer and plr.Character then
-			local hum = plr.Character:FindFirstChildOfClass("Humanoid")
-			if hum then
-				evaluateCandidate(plr.Character, hum)
-			end
-		end
-	end
-
-	if not CONFIG.IgnoreNPC then
-		refreshNpcCache(myChar)
-		for _, entry in ipairs(Runtime.cachedNpcs) do
-			if entry.model and entry.hum then
-				evaluateCandidate(entry.model, entry.hum)
-			end
-		end
-	end
-
-	Runtime.lockedChar = best and best.char or nil
-	return best
-end
-
--- ═══════════════════════════════════════════════════════
--- TITIK MERAH BIDIKAN
--- ═══════════════════════════════════════════════════════
-local function getParentGui()
-	if DRX.PlayerGui then return DRX.PlayerGui end
-	if LocalPlayer then return LocalPlayer:FindFirstChildOfClass("PlayerGui") end
-	return nil
-end
-
-local function createCrosshair()
-	if Runtime.crosshairGui and Runtime.crosshairGui.Parent then return end
-	local parentGui = getParentGui()
-	if not parentGui then return end
-
-	local gui = Instance.new("ScreenGui")
-	gui.Name = "DRX_AimlockCrosshair"
-	gui.ResetOnSpawn = false
-	gui.IgnoreGuiInset = true
-	gui.DisplayOrder = 150
-	gui.Enabled = false
-	gui.Parent = parentGui
-	Runtime.crosshairGui = gui
-
-	local dot = Instance.new("Frame")
-	dot.Name = "RedDot"
-	dot.AnchorPoint = Vector2.new(0.5, 0.5)
-	dot.Position = UDim2.fromScale(0.5, 0.5)
-	dot.Size = UDim2.fromOffset(CONFIG.CrosshairSize, CONFIG.CrosshairSize)
-	dot.BackgroundColor3 = CONFIG.CrosshairColor
-	dot.BorderSizePixel = 0
-	dot.ZIndex = 200
-	dot.Parent = gui
-	Runtime.crosshairDot = dot
-
-	local corner = Instance.new("UICorner")
-	corner.CornerRadius = UDim.new(1, 0)
-	corner.Parent = dot
-
-	local stroke = Instance.new("UIStroke")
-	stroke.Color = CONFIG.CrosshairOutline
-	stroke.Thickness = 1.5
-	stroke.Parent = dot
-end
-
-local function destroyCrosshair()
-	if Runtime.crosshairGui then
-		pcall(function() Runtime.crosshairGui:Destroy() end)
-		Runtime.crosshairGui = nil
-		Runtime.crosshairDot = nil
-	end
-end
-
-local function updateRedDot(target)
-	if not Runtime.crosshairGui or not Runtime.crosshairDot then return end
-
-	local gunReady = hasEquippedGun()
-	Runtime.crosshairGui.Enabled = gunReady
-	if not gunReady then return end
-
-	if target and target.screenPos then
-		Runtime.crosshairDot.BackgroundColor3 = CONFIG.CrosshairColor
-		if CONFIG.TrackTargetOnScreen then
-			local curPos = Runtime.crosshairDot.Position
-			local targetX = target.screenPos.X
-			local targetY = target.screenPos.Y
-			local vp = workspace.CurrentCamera and workspace.CurrentCamera.ViewportSize or Vector2.zero
-			local px = curPos.X.Scale * vp.X + curPos.X.Offset
-			local py = curPos.Y.Scale * vp.Y + curPos.Y.Offset
-			local nextX = px + (targetX - px) * 0.55
-			local nextY = py + (targetY - py) * 0.55
-			Runtime.crosshairDot.Position = UDim2.fromOffset(nextX, nextY)
-			return
-		end
-	else
-		Runtime.crosshairDot.BackgroundColor3 = CONFIG.CrosshairIdleColor
-	end
-
-	Runtime.crosshairDot.Position = UDim2.fromScale(0.5, 0.5)
-end
-
--- ═══════════════════════════════════════════════════════
--- PENYESUAIAN ARAH HALUS KE KEPALA (ANTI-MIRING & ANTI-GETAR)
--- ═══════════════════════════════════════════════════════
-local function buildLevelLookCFrame(camPos, targetPos)
-	local flatDir = Vector3.new(targetPos.X - camPos.X, 0, targetPos.Z - camPos.Z)
-	if flatDir.Magnitude < 0.001 then
-		return CFrame.lookAt(camPos, targetPos, Vector3.yAxis)
-	end
-
-	local yawCF = CFrame.lookAt(Vector3.zero, flatDir.Unit, Vector3.yAxis)
-	local horizDist = flatDir.Magnitude
-	local dy = targetPos.Y - camPos.Y
-	local pitch = math.clamp(math.atan2(dy, math.max(0.001, horizDist)), math.rad(-82), math.rad(82))
-
-	return CFrame.new(camPos) * yawCF * CFrame.Angles(pitch, 0, 0)
-end
-
--- ═══════════════════════════════════════════════════════
--- CORE AIMLOCK
--- ═══════════════════════════════════════════════════════
-local function aimlockStep(dt)
-	if not Runtime.on then return end
-
-	local cam = workspace.CurrentCamera
-	if not cam then return end
-
-	if not hasEquippedGun() then
-		Runtime.lockedChar = nil
-		updateRedDot(nil)
-		Runtime.lastTargetName = ""
-		return
-	end
-
-	local target = findNearestHeadTarget()
-	updateRedDot(target)
-
-	if not target or not target.aimPos then
-		Runtime.lastTargetName = ""
-		return
-	end
-
-	Runtime.lastTargetName = target.name
-
-	if (os.clock() - Runtime.lastManualLookTime) < Runtime.manualLookHoldSec then
-		return
-	end
-
-	local safeDt = math.clamp(dt or (1 / 60), 0.001, 0.05)
-	local camPos = cam.CFrame.Position
-	local targetPos = target.aimPos
-
-	if (targetPos - camPos).Magnitude < 0.25 then
-		return
-	end
-
-	local desired = CONFIG.KeepLevelHorizon
-		and buildLevelLookCFrame(camPos, targetPos)
-		or CFrame.lookAt(camPos, targetPos, Vector3.yAxis)
-
-	local currentLook = cam.CFrame.LookVector
-	local desiredLook = desired.LookVector
-	local angleBetween = math.acos(math.clamp(currentLook:Dot(desiredLook), -1, 1))
-
-	if angleBetween <= math.rad(CONFIG.DeadzoneDegrees) then
-		return
-	end
-
-	local maxAngleStep = math.rad(CONFIG.MaxTurnSpeedDegPerSec) * safeDt
-	local smoothFactor = math.clamp(1 - CONFIG.Smoothness, 0.03, 0.55)
-	local alpha = math.clamp(smoothFactor * (safeDt * 18), 0.02, 0.28)
-	local stepT = math.min(alpha, maxAngleStep / math.max(angleBetween, 0.0001))
-
-	local blendedLook = currentLook:Lerp(desiredLook, math.clamp(stepT, 0, 1))
-	if blendedLook.Magnitude > 0.0001 then
-		cam.CFrame = CFrame.lookAt(camPos, camPos + blendedLook.Unit, Vector3.yAxis)
-	end
-end
-
--- ═══════════════════════════════════════════════════════
--- ACTIVATE / DEACTIVATE
--- ═══════════════════════════════════════════════════════
-local function activate()
-	if Runtime.on then return true end
-	Runtime.on = true
-	Runtime.lastNpcScan = 0
-	Runtime.lockedChar = nil
-
-	createCrosshair()
-
-	if not Runtime.inputConn then
-		Runtime.inputConn = UIS.InputChanged:Connect(function(input)
-			if not Runtime.on then return end
-			if input.UserInputType == Enum.UserInputType.Touch
-				or input.UserInputType == Enum.UserInputType.MouseMovement then
-				if math.abs(input.Delta.X) > 3.5 or math.abs(input.Delta.Y) > 3.5 then
-					Runtime.lastManualLookTime = os.clock()
-				end
-			end
-		end)
-	end
-
-	if LocalPlayer and not Runtime.charAddedConn then
-		Runtime.charAddedConn = LocalPlayer.CharacterAdded:Connect(function()
-			Runtime.lockedChar = nil
-			task.wait(0.2)
-		end)
-	end
+local function applyThirdPerson()
+	if not Player then return end
+
+	local char = Player.Character
+	local humanoid = getHumanoid(char)
 
 	pcall(function()
-		RunService:UnbindFromRenderStep(Runtime.renderBindName)
+		Player.CameraMode = Enum.CameraMode.Classic
+		Player.CameraMinZoomDistance = CONFIG.MinZoom
+		if Player.CameraMaxZoomDistance < CONFIG.MaxZoom then
+			Player.CameraMaxZoomDistance = CONFIG.MaxZoom
+		end
 	end)
-
-	RunService:BindToRenderStep(
-		Runtime.renderBindName,
-		Enum.RenderPriority.Camera.Value + 2,
-		aimlockStep
-	)
-
-	if DRX.Notify then
-		DRX.Notify("🎯 Aimlock Senjata ON")
-	end
-	return true
-end
-
-local function deactivate()
-	Runtime.on = false
-	Runtime.lockedChar = nil
-
-	pcall(function()
-		RunService:UnbindFromRenderStep(Runtime.renderBindName)
-	end)
-
-	if Runtime.inputConn then
-		Runtime.inputConn:Disconnect()
-		Runtime.inputConn = nil
-	end
-
-	if Runtime.charAddedConn then
-		Runtime.charAddedConn:Disconnect()
-		Runtime.charAddedConn = nil
-	end
-
-	destroyCrosshair()
 
 	local cam = workspace.CurrentCamera
 	if cam then
@@ -527,44 +67,153 @@ local function deactivate()
 			if cam.CameraType == Enum.CameraType.Scriptable then
 				cam.CameraType = Enum.CameraType.Custom
 			end
-			local _, _, hum = getMyChar()
-			if hum then
-				cam.CameraSubject = hum
+			if humanoid and cam.CameraSubject ~= humanoid then
+				cam.CameraSubject = humanoid
+			end
+		end)
+	end
+end
+
+local function forceThirdPerson()
+	if not camLocked or not Player then return end
+
+	pcall(function()
+		if Player.CameraMode ~= Enum.CameraMode.Classic then
+			Player.CameraMode = Enum.CameraMode.Classic
+		end
+		if Player.CameraMinZoomDistance > CONFIG.MinZoom then
+			Player.CameraMinZoomDistance = CONFIG.MinZoom
+		end
+		if Player.CameraMaxZoomDistance < CONFIG.MaxZoom then
+			Player.CameraMaxZoomDistance = CONFIG.MaxZoom
+		end
+	end)
+
+	local cam = workspace.CurrentCamera
+	local humanoid = getHumanoid(Player.Character)
+	if cam and humanoid then
+		pcall(function()
+			if cam.CameraType == Enum.CameraType.Scriptable then
+				cam.CameraType = Enum.CameraType.Custom
+			end
+			if cam.CameraSubject ~= humanoid then
+				cam.CameraSubject = humanoid
+			end
+		end)
+	end
+end
+
+local function enableCamLock()
+	if not Player then return false end
+
+	if not camLocked then
+		pcall(function()
+			savedMode = Player.CameraMode
+			savedMin  = Player.CameraMinZoomDistance
+			savedMax  = Player.CameraMaxZoomDistance
+		end)
+	end
+
+	camLocked = true
+	DRX.ToggleState.CamLock = true
+
+	applyThirdPerson()
+
+	if not charAddedConn then
+		charAddedConn = Player.CharacterAdded:Connect(function()
+			if not camLocked then return end
+			task.wait(0.25)
+			applyThirdPerson()
+		end)
+	end
+
+	pcall(function() RunService:UnbindFromRenderStep(CONFIG.BindName) end)
+	RunService:BindToRenderStep(
+		CONFIG.BindName,
+		Enum.RenderPriority.Camera.Value + 20,
+		forceThirdPerson
+	)
+
+	if DRX.Notify then
+		DRX.Notify("Kamera Ketiga ON")
+	end
+	return true
+end
+
+local function disableCamLock()
+	camLocked = false
+	DRX.ToggleState.CamLock = false
+
+	pcall(function() RunService:UnbindFromRenderStep(CONFIG.BindName) end)
+
+	if charAddedConn then
+		charAddedConn:Disconnect()
+		charAddedConn = nil
+	end
+
+	if Player then
+		pcall(function()
+			if savedMode then Player.CameraMode = savedMode end
+			if savedMin  then Player.CameraMinZoomDistance = savedMin end
+			if savedMax  then Player.CameraMaxZoomDistance = savedMax end
+		end)
+	end
+
+	local cam = workspace.CurrentCamera
+	local humanoid = Player and getHumanoid(Player.Character)
+	if cam then
+		pcall(function()
+			if cam.CameraType == Enum.CameraType.Scriptable then
+				cam.CameraType = Enum.CameraType.Custom
+			end
+			if humanoid then
+				cam.CameraSubject = humanoid
 			end
 		end)
 	end
 
-	Runtime.lastTargetName = ""
-
 	if DRX.Notify then
-		DRX.Notify("🎯 Aimlock Senjata OFF")
+		DRX.Notify("Kamera Ketiga OFF")
+	end
+	return true
+end
+
+DRX.ToggleHandlers.CamLock = function(state)
+	if state then
+		return enableCamLock()
+	else
+		return disableCamLock()
 	end
 end
 
--- ═══════════════════════════════════════════════════════
--- REGISTER KE HUB
--- ═══════════════════════════════════════════════════════
 if DRX.RegisterFeature then
-	DRX.RegisterFeature("AimLock", {
-		ToggleKey = "AimLock",
-		Activate = activate,
-		Deactivate = deactivate,
+	DRX.RegisterFeature("CamLock", {
+		ToggleKey = "CamLock",
+		Activate = enableCamLock,
+		Deactivate = disableCamLock,
 	})
-else
-	DRX.StartAimLock = activate
-	DRX.StopAimLock = deactivate
 end
 
--- ═══════════════════════════════════════════════════════
--- EXPOSE UNTUK FITUR LAIN
--- ═══════════════════════════════════════════════════════
-DRX.AimlockActive = function()
-	return Runtime.on and hasEquippedGun()
+task.defer(function()
+	task.wait(0.5)
+	if DRX.ToggleState and DRX.ToggleState.CamLock and not camLocked then
+		enableCamLock()
+	end
+end)
+
+local prevOnChar = DRX.OnCharacterAdded
+DRX.OnCharacterAdded = function()
+	if prevOnChar then pcall(prevOnChar) end
+	if camLocked then
+		task.wait(0.25)
+		applyThirdPerson()
+	end
 end
 
-DRX.AimlockGetTarget = function()
-	if not (Runtime.on and hasEquippedGun()) then return nil end
-	return findNearestHeadTarget()
+local prevCleanup = DRX.CleanupBackend
+DRX.CleanupBackend = function()
+	if prevCleanup then pcall(prevCleanup) end
+	disableCamLock()
 end
 
-print("[DRX][aimlock] features/aimlock.lua loaded.")
+print("[DRX] Modul Kamera Ketiga (CamLock) dimuat.")
