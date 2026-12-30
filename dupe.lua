@@ -1,5 +1,5 @@
 --========================================================
--- features/dupe.lua | DRX HUB V5.4
+-- features/dupe.lua | DRX HUB V5.5
 -- Fitur: Bring Item ASLI (memindahkan barang yang ada di map)
 -- Dipanggil via DRX.SpawnItemSmart(nama, jumlah)
 --========================================================
@@ -16,6 +16,14 @@ local CONFIG = {
 	MaxDistance  = 5000,  -- jarak barang terjauh yang diambil (stud)
 	SkipNearby   = 12,    -- barang sedekat ini dianggap sudah sampai
 	DragDelay    = 0.3,   -- naikkan kalau barang sering tertinggal
+
+	-- Sisir seluruh map (Dead Rails memanjang di sumbu Z)
+	RouteStartZ  = 30000,
+	RouteEndZ    = -49000,
+	RouteStep    = 700,                  -- jarak antar titik
+	SideOffsets  = { 0, -450, 450 },     -- kiri-kanan rel: rumah & bangunan
+	SweepHeight  = 60,
+	LoadWait     = 0.7,                  -- waktu tunggu area dimuat, naikkan kalau sinyal lambat
 }
 
 local ItemKeys = {
@@ -35,6 +43,7 @@ local ItemKeys = {
 local GUNS = { ["revolver"] = true, ["shotgun"] = true, ["rifle"] = true }
 
 local busy = false
+local cancel = false
 
 -- Cari remote geser di mana pun letaknya
 local function findDragRemotes()
@@ -166,7 +175,7 @@ local function moveItem(obj, goal)
 
 	-- karakter dan barang pulang bersamaan
 	place()
-	DRX.SafeTeleportCF(goal * CFrame.new(0, 1, 5))
+	DRX.SafeTeleportCF(goal * CFrame.new(0, 1, 5), 1.2)
 	place()
 	task.wait(CONFIG.DragDelay)
 
@@ -177,34 +186,87 @@ local function moveItem(obj, goal)
 	return now ~= nil and now ~= false and (now - goal.Position).Magnitude < 15
 end
 
-local function bring(name, items, count)
-	local _, hrp = DRX.GetChar()
-	local home = hrp.CFrame
-	local moved = 0
+-- Urutan titik sisir: dari posisimu dulu, melebar ke depan dan belakang
+local function buildRoute(startZ)
+	local zs = {}
+	for z = CONFIG.RouteStartZ, CONFIG.RouteEndZ, -CONFIG.RouteStep do
+		table.insert(zs, z)
+	end
+	table.sort(zs, function(a, b) return math.abs(a - startZ) < math.abs(b - startZ) end)
+	return zs
+end
 
-	for _, entry in ipairs(items) do
-		if moved >= count then break end
-		if entry.obj.Parent then
-			-- disusun berjajar di depan posisi awal
-			local col = moved % 4
-			local row = math.floor(moved / 4)
-			local goal = home * CFrame.new((col - 1.5) * 2.5, 0, -5 - row * 2.5)
-			local ok, result = pcall(moveItem, entry.obj, goal)
-			if ok and result then
-				moved = moved + 1
-			elseif not ok then
-				warn("[DRX][dupe] " .. tostring(result))
+-- Tahan karakter di udara sementara area dimuat
+local function hover(position)
+	local _, hrp = DRX.GetChar()
+	if not hrp then return false end
+	hrp.Anchored = true
+	hrp.CFrame = CFrame.new(position)
+	task.wait(CONFIG.LoadWait)
+	return true
+end
+
+local function run(name, label, count, home)
+	local moved, tried = 0, {}
+
+	-- ambil semua yang terlihat dari titik ini
+	local function collect()
+		local _, hrp = DRX.GetChar()
+		if not hrp then return end
+		for _, entry in ipairs((findItems(name, hrp.Position))) do
+			if moved >= count or cancel then return end
+			local obj = entry.obj
+			local pos = obj.Parent and DRX.GetObjPos(obj)
+			-- barang yang sudah ada di dekat titik awal dilewati
+			if pos and not tried[obj] and (pos - home.Position).Magnitude > 30 then
+				tried[obj] = true
+				local col = moved % 4
+				local row = math.floor(moved / 4)
+				local goal = home * CFrame.new((col - 1.5) * 2.5, 0, -5 - row * 2.5)
+				local ok, result = pcall(moveItem, obj, goal)
+				if ok and result then
+					moved = moved + 1
+					DRX.Notify(string.format("📦 %s %d/%d", label, moved, count))
+				elseif not ok then
+					warn("[DRX][dupe] " .. tostring(result))
+				end
 			end
 		end
 	end
 
-	DRX.SafeTeleportCF(home)
-	DRX.Notify(string.format("📦 %s: %d barang dibawa", name, moved))
+	collect()
+
+	local route = buildRoute(home.Position.Z)
+	for index, z in ipairs(route) do
+		if moved >= count or cancel then break end
+		local _, _, hum = DRX.GetChar()
+		if not hum or hum.Health <= 0 then break end
+
+		if index % 5 == 1 then
+			DRX.Notify(string.format("🔎 Menyisir %d%% | %s %d/%d",
+				math.floor(index / #route * 100), label, moved, count))
+		end
+		for _, x in ipairs(CONFIG.SideOffsets) do
+			if moved >= count or cancel then break end
+			if hover(Vector3.new(x, home.Position.Y + CONFIG.SweepHeight, z)) then
+				collect()
+			end
+		end
+	end
+
+	return moved
 end
 
 function DRX.SpawnItemSmart(displayName, count)
 	local name = string.lower(tostring(displayName or ""))
 	count = math.clamp(math.floor(tonumber(count) or CONFIG.DefaultCount), 1, CONFIG.MaxCount)
+
+	-- tekan Bring lagi saat menyisir = berhenti
+	if busy then
+		cancel = true
+		DRX.Notify("Berhenti, kembali ke titik awal...")
+		return 0, 0, 0
+	end
 
 	local _, hrp = DRX.GetChar()
 	if name == "" or not hrp then return 0, 0, 0 end
@@ -215,33 +277,33 @@ function DRX.SpawnItemSmart(displayName, count)
 	if not findDragRemotes() then
 		return 0, 0, 0
 	end
-	if busy then
-		DRX.Notify("Masih mengambil barang, tunggu dulu")
-		return 0, 0, 0
-	end
 
-	local items, nearby = findItems(name, hrp.Position)
-	if #items == 0 then
-		if nearby > 0 then
-			DRX.Notify(displayName .. " sudah ada di dekatmu")
+	busy, cancel = true, false
+	local home = hrp.CFrame
+	task.spawn(function()
+		local ok, result = pcall(run, name, displayName, count, home)
+
+		-- selalu pulang, dan tahan sampai tanah dimuat lagi
+		pcall(DRX.SafeTeleportCF, home, 2)
+		local _, root = DRX.GetChar()
+		if root then root.Anchored = false end
+		busy = false
+
+		if not ok then
+			warn("[DRX][dupe] " .. tostring(result))
+			DRX.Notify("⚠️ Error, cek console")
+		elseif result > 0 then
+			DRX.Notify(string.format("📦 Selesai: %d %s dibawa", result, displayName))
 		else
-			DRX.Notify("⚠️ " .. displayName .. " belum ketemu")
+			DRX.Notify("⚠️ " .. displayName .. " tidak ketemu")
 			task.delay(2.5, reportItems)
 		end
-		return 0, 0, 0
-	end
-
-	busy = true
-	task.spawn(function()
-		local ok, err = pcall(bring, displayName, items, count)
-		if not ok then warn("[DRX][dupe] " .. tostring(err)) end
-		busy = false
 	end)
 
-	return 0, math.min(#items, count), 0
+	return 0, count, 0
 end
 
 DRX.SpawnPhysicalItem = DRX.SpawnItemSmart
 
-print("[DRX][dupe] features/dupe.lua V5.4 loaded.")
-task.delay(3, function() DRX.Notify("📦 Bring V5.4 siap") end)
+print("[DRX][dupe] features/dupe.lua V5.5 loaded.")
+task.delay(3, function() DRX.Notify("📦 Bring V5.5 siap") end)
