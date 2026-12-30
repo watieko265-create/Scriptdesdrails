@@ -1,5 +1,5 @@
 --========================================================
--- features/dupe.lua | DRX HUB V5.3
+-- features/dupe.lua | DRX HUB V5.4
 -- Fitur: Bring Item ASLI (memindahkan barang yang ada di map)
 -- Dipanggil via DRX.SpawnItemSmart(nama, jumlah)
 --========================================================
@@ -13,7 +13,7 @@ end
 local CONFIG = {
 	DefaultCount = 5,
 	MaxCount     = 20,
-	MaxDistance  = 1500,  -- jarak barang terjauh yang diambil (stud)
+	MaxDistance  = 5000,  -- jarak barang terjauh yang diambil (stud)
 	SkipNearby   = 12,    -- barang sedekat ini dianggap sudah sampai
 	DragDelay    = 0.3,   -- naikkan kalau barang sering tertinggal
 }
@@ -81,25 +81,69 @@ local function isLoose(obj)
 	return root == nil or root == obj or root:IsDescendantOf(obj)
 end
 
+-- Barang di dalam karakter/NPC/toko bukan barang lepas
+local function insideCreature(obj)
+	local parent = obj.Parent
+	while parent and parent ~= workspace do
+		if parent:FindFirstChildOfClass("Humanoid") then return true end
+		parent = parent.Parent
+	end
+	return false
+end
+
+-- Cari di SELURUH workspace yang sudah dimuat game di HP
 local function findItems(name, origin)
 	local folder = workspace:FindFirstChild("RuntimeItems")
-	local list = {}
-	if not folder then return list end
-	for _, obj in ipairs(folder:GetChildren()) do
-		if (obj:IsA("Model") or obj:IsA("BasePart"))
-			and matches(obj, name)
-			and not obj:GetAttribute("DRXDupe")
-			and not obj:FindFirstChildWhichIsA("Humanoid", true)
-			and isLoose(obj) then
-			local pos = DRX.GetObjPos(obj)
-			local dist = pos and (pos - origin).Magnitude
-			if dist and dist > CONFIG.SkipNearby and dist <= CONFIG.MaxDistance then
-				table.insert(list, { obj = obj, dist = dist })
+	local list, seen = {}, {}
+	local nearby = 0
+
+	for _, obj in ipairs(workspace:GetDescendants()) do
+		if (obj:IsA("Model") or obj:IsA("Tool")) or obj:IsA("BasePart") then
+			local parent = obj.Parent
+			local inFolder = folder and obj:IsDescendantOf(folder)
+			if matches(obj, name)
+				and not (parent and parent ~= workspace and parent ~= folder and matches(parent, name))
+				and not obj:GetAttribute("DRXDupe")
+				and not obj:FindFirstChildWhichIsA("Humanoid", true)
+				and not insideCreature(obj)
+				and isLoose(obj)
+				-- di luar RuntimeItems, benda yang dipaku ke map dilewati
+				and (inFolder or not (obj:IsA("BasePart") and obj.Anchored))
+				and not seen[obj] then
+				seen[obj] = true
+				local pos = DRX.GetObjPos(obj)
+				local dist = pos and (pos - origin).Magnitude
+				if dist and dist <= CONFIG.SkipNearby then
+					nearby = nearby + 1
+				elseif dist and dist <= CONFIG.MaxDistance then
+					table.insert(list, { obj = obj, dist = dist })
+				end
 			end
 		end
 	end
 	table.sort(list, function(a, b) return a.dist < b.dist end)
-	return list
+	return list, nearby
+end
+
+-- Kalau tidak ketemu, tampilkan nama barang yang benar-benar ada
+local function reportItems()
+	local folder = workspace:FindFirstChild("RuntimeItems")
+	if not folder then
+		DRX.Notify("Folder RuntimeItems tidak ada")
+		return
+	end
+	local counts, names = {}, {}
+	for _, obj in ipairs(folder:GetChildren()) do
+		if not counts[obj.Name] then table.insert(names, obj.Name) end
+		counts[obj.Name] = (counts[obj.Name] or 0) + 1
+	end
+	table.sort(names)
+	for i, n in ipairs(names) do names[i] = n .. " x" .. counts[n] end
+
+	local text = "BARANG DI MAP: " .. (#names > 0 and table.concat(names, ", ") or "kosong")
+	print(text)
+	if typeof(setclipboard) == "function" then pcall(setclipboard, text) end
+	DRX.Notify(text)
 end
 
 local function moveItem(obj, goal)
@@ -176,9 +220,14 @@ function DRX.SpawnItemSmart(displayName, count)
 		return 0, 0, 0
 	end
 
-	local items = findItems(name, hrp.Position)
+	local items, nearby = findItems(name, hrp.Position)
 	if #items == 0 then
-		DRX.Notify("⚠️ " .. displayName .. " tidak ada di map sekitar")
+		if nearby > 0 then
+			DRX.Notify(displayName .. " sudah ada di dekatmu")
+		else
+			DRX.Notify("⚠️ " .. displayName .. " belum ketemu")
+			task.delay(2.5, reportItems)
+		end
 		return 0, 0, 0
 	end
 
@@ -194,5 +243,5 @@ end
 
 DRX.SpawnPhysicalItem = DRX.SpawnItemSmart
 
-print("[DRX][dupe] features/dupe.lua V5.3 loaded.")
-task.delay(3, function() DRX.Notify("📦 Bring V5.3 siap") end)
+print("[DRX][dupe] features/dupe.lua V5.4 loaded.")
+task.delay(3, function() DRX.Notify("📦 Bring V5.4 siap") end)
