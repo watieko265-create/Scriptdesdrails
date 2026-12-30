@@ -1,5 +1,5 @@
 --========================================================
--- features/camera.lua | DRX HUB V5.1 | Fitur: Kamera Ketiga
+-- features/camera.lua | DRX HUB V5.2 | Fitur: Kamera Ketiga
 -- Connect ke hub via _G.DRX (HandleToggle + Notify)
 --========================================================
 
@@ -33,48 +33,113 @@ end
 -- KONFIGURASI & STATE
 -- ═══════════════════════════════════════════════════════
 local CONFIG = {
-	MinZoom = 12,
-	MaxZoom = 26,
+	Distance    = 12,     -- jarak awal
+	MinZoom     = 8,
+	MaxZoom     = 26,
+	Sensitivity = 0.006,  -- kecepatan geser, kecilkan kalau terlalu cepat
 }
 
+local UIS = game:GetService("UserInputService")
 local BIND_NAME = "DRX_CamLock"
 
 local camLocked = false
-local savedMode, savedMin, savedMax
+local savedMode, savedType
+local yaw, pitch, distance = 0, 0, CONFIG.Distance
+local touches = {}   -- jari yang dipakai memutar kamera
+local conns = {}
+local lastPinch = 1
 
-local function getHumanoid()
-	local char = Player and Player.Character
-	return char and char:FindFirstChildOfClass("Humanoid")
+local function rotate(dx, dy)
+	yaw = yaw - dx * CONFIG.Sensitivity
+	pitch = math.clamp(pitch - dy * CONFIG.Sensitivity, -1.3, 1.0)
 end
 
--- Dipanggil tiap frame, SEBELUM kamera bawaan Roblox dihitung.
--- Cuma mengubah nilai kalau memang beda, jadi tidak bikin getar.
-local function enforce()
-	if not camLocked then return end
+local function connectInput()
+	table.insert(conns, UIS.InputBegan:Connect(function(input, processed)
+		if input.UserInputType ~= Enum.UserInputType.Touch or processed then return end
+		local cam = workspace.CurrentCamera
+		-- sisi kiri layar dipakai joystick
+		if cam and input.Position.X > cam.ViewportSize.X * 0.4 then
+			touches[input] = input.Position
+		end
+	end))
 
-	if Player.CameraMode ~= Enum.CameraMode.Classic then
-		Player.CameraMode = Enum.CameraMode.Classic
-	end
-	-- Max harus diset dulu, baru Min
-	if Player.CameraMaxZoomDistance < CONFIG.MaxZoom then
-		Player.CameraMaxZoomDistance = CONFIG.MaxZoom
-	end
-	if Player.CameraMinZoomDistance < CONFIG.MinZoom then
-		Player.CameraMinZoomDistance = CONFIG.MinZoom
-	end
+	table.insert(conns, UIS.InputChanged:Connect(function(input)
+		if input.UserInputType == Enum.UserInputType.Touch then
+			local last = touches[input]
+			if not last then return end
+			touches[input] = input.Position
+			local count = 0
+			for _ in pairs(touches) do count = count + 1 end
+			if count == 1 then
+				rotate(input.Position.X - last.X, input.Position.Y - last.Y)
+			end
+		elseif input.UserInputType == Enum.UserInputType.MouseMovement then
+			-- PC: tahan klik kanan untuk memutar
+			if UIS:IsMouseButtonPressed(Enum.UserInputType.MouseButton2) then
+				rotate(input.Delta.X, input.Delta.Y)
+			end
+		elseif input.UserInputType == Enum.UserInputType.MouseWheel then
+			distance = math.clamp(distance - input.Position.Z * 2, CONFIG.MinZoom, CONFIG.MaxZoom)
+		end
+	end))
 
+	table.insert(conns, UIS.InputEnded:Connect(function(input)
+		touches[input] = nil
+	end))
+
+	table.insert(conns, UIS.TouchPinch:Connect(function(_, scale, _, state, processed)
+		if state == Enum.UserInputState.Begin then lastPinch = scale return end
+		if not processed and scale > 0 then
+			distance = math.clamp(distance * lastPinch / scale, CONFIG.MinZoom, CONFIG.MaxZoom)
+		end
+		lastPinch = scale
+	end))
+end
+
+local function disconnectInput()
+	for _, c in ipairs(conns) do c:Disconnect() end
+	conns = {}
+	touches = {}
+end
+
+-- Supaya kamera tidak tembus tembok
+local function clipDistance(origin, direction, char)
+	local params = RaycastParams.new()
+	params.FilterType = Enum.RaycastFilterType.Exclude
+	local ignore = { char }
+	for _ = 1, 4 do
+		params.FilterDescendantsInstances = ignore
+		local hit = workspace:Raycast(origin, direction * distance, params)
+		if not hit then break end
+		if hit.Instance.CanCollide and hit.Instance.Transparency < 0.5 then
+			return math.max((hit.Position - origin).Magnitude - 0.5, 1)
+		end
+		table.insert(ignore, hit.Instance)
+	end
+	return distance
+end
+
+-- Jalan paling akhir tiap frame, jadi posisi kamera ini yang dipakai
+local function update()
 	local cam = workspace.CurrentCamera
-	if not cam then return end
+	local char = Player.Character
+	local root = char and char:FindFirstChild("HumanoidRootPart")
+	if not cam or not root then return end
 
-	if cam.CameraType ~= Enum.CameraType.Custom then
-		cam.CameraType = Enum.CameraType.Custom
-	end
+	cam.CameraType = Enum.CameraType.Scriptable
 
-	local humanoid = getHumanoid()
-	local subject = cam.CameraSubject
-	-- Kursi kendaraan dll. dibiarkan supaya tidak rebutan
-	if humanoid and subject ~= humanoid and (not subject or subject:IsA("Humanoid")) then
-		cam.CameraSubject = humanoid
+	local focus = root.Position + Vector3.new(0, 2.5, 0)
+	local rotation = CFrame.fromOrientation(pitch, yaw, 0)
+	local back = -rotation.LookVector
+	cam.CFrame = rotation + (focus + back * clipDistance(focus, back, char))
+	cam.Focus = CFrame.new(focus)
+
+	-- tampilkan badan karakter (game first person biasanya menyembunyikannya)
+	for _, part in ipairs(char:GetDescendants()) do
+		if part:IsA("BasePart") then
+			part.LocalTransparencyModifier = 0
+		end
 	end
 end
 
@@ -82,16 +147,20 @@ local function enableCamLock()
 	if not Player then return false end
 
 	if not camLocked then
+		local cam = workspace.CurrentCamera
+		if not cam then return false end
 		savedMode = Player.CameraMode
-		savedMin  = Player.CameraMinZoomDistance
-		savedMax  = Player.CameraMaxZoomDistance
+		savedType = cam.CameraType
+		pitch, yaw = cam.CFrame:ToOrientation()
+		Player.CameraMode = Enum.CameraMode.Classic
+		connectInput()
 	end
 
 	camLocked = true
 	DRX.ToggleState.CamLock = true
 
 	pcall(function() RunService:UnbindFromRenderStep(BIND_NAME) end)
-	RunService:BindToRenderStep(BIND_NAME, Enum.RenderPriority.Camera.Value - 1, enforce)
+	RunService:BindToRenderStep(BIND_NAME, Enum.RenderPriority.Last.Value + 1, update)
 
 	if DRX.Notify then DRX.Notify("Kamera Ketiga ON") end
 	return true
@@ -103,19 +172,13 @@ local function disableCamLock()
 	DRX.ToggleState.CamLock = false
 
 	pcall(function() RunService:UnbindFromRenderStep(BIND_NAME) end)
+	disconnectInput()
 
 	if wasLocked then
 		pcall(function()
-			Player.CameraMinZoomDistance = 0.5
-			Player.CameraMaxZoomDistance = savedMax
-			Player.CameraMinZoomDistance = savedMin
 			Player.CameraMode = savedMode
-
 			local cam = workspace.CurrentCamera
-			local humanoid = getHumanoid()
-			if cam and humanoid then
-				cam.CameraSubject = humanoid
-			end
+			if cam then cam.CameraType = savedType end
 		end)
 
 		if DRX.Notify then DRX.Notify("Kamera Ketiga OFF") end
