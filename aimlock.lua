@@ -1,5 +1,5 @@
 --========================================================
--- features/aimlock.lua | DRX HUB V5.2
+-- features/aimlock.lua | DRX HUB V5.3
 -- Fitur: Aimlock Senjata — titik merah di target depan + lock kepala halus anti-getar
 -- ToggleKey: "AimLock" (sesuai ui.lua)
 --========================================================
@@ -20,12 +20,11 @@ local LocalPlayer = DRX.Player or Players.LocalPlayer
 -- KONFIGURASI
 -- ═══════════════════════════════════════════════════════
 local CONFIG = {
-	MaxRange = 35,             -- cuma lock musuh sedekat ini (stud)
+	MaxRange = 25,             -- cuma lock musuh sedekat ini (stud)
 	MaxFovDegrees = 70,        -- hanya target di depan layar
 	SwitchMargin = 6,          -- ganti target kalau yang baru lebih dekat sekian stud
 
-	AimSpeed = 14,             -- kecepatan saat mendekati target (8 = lembut, 20 = sigap)
-	LockAngle = 4,             -- di bawah sudut ini langsung nempel (stabil saat lari/lompat)
+	AimSpeed = 12,             -- kecepatan naik ke kepala (8 = lembut, 20 = sigap)
 	MaxTurnDegPerSec = 360,    -- batas kecepatan putar
 	HeadVerticalOffset = 0,    -- geser titik bidik ke atas/bawah
 	ManualHold = 0.15,         -- jeda aim setelah layar digeser (detik)
@@ -40,13 +39,13 @@ local CONFIG = {
 
 	CrosshairSize = 10,
 	CrosshairColor = Color3.fromRGB(255, 35, 35),
-	CrosshairIdleColor = Color3.fromRGB(190, 60, 60),
+	CrosshairIdleColor = Color3.fromRGB(255, 255, 255), -- putih = belum lock
 	CrosshairOutline = Color3.fromRGB(255, 255, 255),
 
 	-- Hanya model yang namanya mengandung kata ini yang dibidik
 	EnemyKeywords = {
 		"zombie", "runner", "walker", "vampire", "werewolf", "wolf",
-		"outlaw", "tesla", "soldier", "scientist", "skeleton",
+		"outlaw", "tesla", "guard", "soldier", "scientist", "skeleton",
 	},
 }
 
@@ -60,8 +59,10 @@ local Runtime = {
 	renderBindName = "DRX_Aimlock_Target",
 	dotBindName = "DRX_Aimlock_Dot",
 	target = nil,
-	lockedChar = nil,
 	lastSeen = 0,
+	aimPoint = nil,    -- titik bidik yang dihaluskan
+	aimChar = nil,
+	label = nil,
 	reported = {},      -- nama NPC yang tidak dikenali (dicetak sekali)
 	npcs = {},          -- [Humanoid] = Model
 	conns = {},
@@ -143,7 +144,9 @@ end
 
 local function getHead(char)
 	local head = char:FindFirstChild("Head")
-	if head and head:IsA("BasePart") then return head end
+	if head and head:IsA("BasePart") then return head, Vector3.zero end
+	local root = char:FindFirstChild("HumanoidRootPart")
+	if root then return root, Vector3.new(0, 1.5, 0) end
 	return nil
 end
 
@@ -173,10 +176,10 @@ end
 -- Jarak target kalau layak dibidik, nil kalau tidak
 local function checkTarget(char, hum, cam, myPos)
 	if not isValidTarget(char, hum) then return nil end
-	local head = getHead(char)
+	local head, extra = getHead(char)
 	if not head then return nil end
 
-	local aimPos = head.Position + Vector3.new(0, CONFIG.HeadVerticalOffset, 0)
+	local aimPos = head.Position + extra + Vector3.new(0, CONFIG.HeadVerticalOffset, 0)
 	local dist = (aimPos - myPos).Magnitude
 	if dist > CONFIG.MaxRange then return nil end
 
@@ -290,6 +293,35 @@ local function updateRedDot()
 
 	gui.Enabled = hasEquippedGun()
 	local target = Runtime.target
+	local label = Runtime.label
+	if not label or label.Parent ~= gui then
+		label = Instance.new("TextLabel")
+		label.BackgroundTransparency = 1
+		label.AnchorPoint = Vector2.new(0.5, 0)
+		label.Position = UDim2.fromScale(0.5, 0.18)
+		label.Size = UDim2.fromOffset(360, 20)
+		label.TextColor3 = Color3.new(1, 1, 1)
+		label.TextStrokeTransparency = 0.3
+		label.TextSize = 14
+		label.Parent = gui
+		Runtime.label = label
+	end
+	if target then
+		label.Text = "Lock: " .. target.name
+	else
+		-- tampilkan nama NPC terdekat yang tidak masuk daftar musuh
+		local _, root = getMyChar()
+		local name, best = nil, CONFIG.MaxRange
+		for hum, model in pairs(Runtime.npcs) do
+			local part = model:FindFirstChild("HumanoidRootPart")
+			if root and part and hum.Health > 0 and not isValidTarget(model, hum)
+				and not Players:GetPlayerFromCharacter(model) then
+				local d = (part.Position - root.Position).Magnitude
+				if d < best then name, best = model.Name, d end
+			end
+		end
+		label.Text = name and ("Diabaikan: " .. name) or ""
+	end
 	if target and target.head and target.head.Parent then
 		local pos, onScreen = cam:WorldToViewportPoint(target.head.Position)
 		if onScreen then
@@ -305,6 +337,11 @@ end
 -- ═══════════════════════════════════════════════════════
 -- CORE AIMLOCK
 -- ═══════════════════════════════════════════════════════
+local function resetAim()
+	Runtime.aimPoint = nil
+	Runtime.aimChar = nil
+end
+
 local function aimlockStep(dt)
 	if not Runtime.on then return end
 	local cam = workspace.CurrentCamera
@@ -312,33 +349,28 @@ local function aimlockStep(dt)
 
 	if not hasEquippedGun() then
 		Runtime.target = nil
+		resetAim()
 		return
 	end
 
 	local target = findNearestHeadTarget()
-	if not target then return end
-	if os.clock() - Runtime.lastManualLookTime < CONFIG.ManualHold then
-		Runtime.lockedChar = nil
+	if not target or os.clock() - Runtime.lastManualLookTime < CONFIG.ManualHold then
+		resetAim()
 		return
 	end
 
-	local current = cam.CFrame
-	local goal = CFrame.lookAt(current.Position, target.aimPos, Vector3.yAxis)
-	local angle = math.acos(math.clamp(current.LookVector:Dot(goal.LookVector), -1, 1))
-
-	-- sudah dekat ke kepala: nempel penuh, tidak ketinggalan saat bergerak
-	if Runtime.lockedChar == target.char or angle <= math.rad(CONFIG.LockAngle) then
-		Runtime.lockedChar = target.char
-		cam.CFrame = goal
-		return
+	local camPos = cam.CFrame.Position
+	if Runtime.aimChar ~= target.char then
+		-- mulai dari arah pandang sekarang, lalu naik halus ke kepala
+		local from = camPos + cam.CFrame.LookVector * (target.aimPos - camPos).Magnitude
+		if Runtime.aimPoint then from = Runtime.aimPoint end
+		Runtime.aimPoint = from
+		Runtime.aimChar = target.char
 	end
 
-	-- belum: geser halus menuju kepala
-	local alpha = 1 - math.exp(-CONFIG.AimSpeed * dt)
-	local maxStep = math.rad(CONFIG.MaxTurnDegPerSec) * dt
-	alpha = math.min(alpha, maxStep / angle)
-
-	cam.CFrame = current:Lerp(goal, alpha)
+	-- yang dihaluskan titiknya, jadi lari/lompat tidak membuat bidikan ketinggalan
+	Runtime.aimPoint = Runtime.aimPoint:Lerp(target.aimPos, 1 - math.exp(-CONFIG.AimSpeed * dt))
+	cam.CFrame = CFrame.lookAt(camPos, Runtime.aimPoint, Vector3.yAxis)
 end
 
 -- ═══════════════════════════════════════════════════════
@@ -348,7 +380,7 @@ local function activate()
 	if Runtime.on then return true end
 	Runtime.on = true
 	Runtime.target = nil
-	Runtime.lockedChar = nil
+	resetAim()
 	Runtime.reported = {}
 
 	createCrosshair()
@@ -370,10 +402,10 @@ local function activate()
 		end
 	end))
 
-	RunService:BindToRenderStep(Runtime.renderBindName, Enum.RenderPriority.Camera.Value + 2, aimlockStep)
+	RunService:BindToRenderStep(Runtime.renderBindName, Enum.RenderPriority.Last.Value, aimlockStep)
 	RunService:BindToRenderStep(Runtime.dotBindName, Enum.RenderPriority.Last.Value + 2, updateRedDot)
 
-	if DRX.Notify then DRX.Notify("🎯 Aimlock V5.2 ON") end
+	if DRX.Notify then DRX.Notify("🎯 Aimlock V5.3 ON") end
 	return true
 end
 
