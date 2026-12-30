@@ -1,12 +1,12 @@
 --========================================================
--- sunshield.lua | DRX HUB V5.0
+-- sunshield.lua | DRX HUB V5.0 — SERVER FORCE HEAL
 --========================================================
 
 local DRX = _G.DRX
 if not DRX then return warn("[DRX][sunshield] hub belum siap") end
 
 local Players = game:GetService("Players")
-local RunService = DRX.RunService or game:GetService("RunService")
+local RunService = game:GetService("RunService")
 local Player = DRX.Player or Players.LocalPlayer
 
 DRX.ToggleHandlers = DRX.ToggleHandlers or {}
@@ -22,13 +22,11 @@ local CONFIG = {
     HealKeywords = {"snake", "minyak", "bandage", "perban", "medkit", "potion", "obat"},
 }
 
-local Runtime = { on = false, thread = nil, lastHeal = 0 }
+local Runtime = {on = false, thread = nil, lastHeal = 0}
 
 local function getChar()
     local c = Player.Character
-    if c then
-        return c, c:FindFirstChild("HumanoidRootPart"), c:FindFirstChildOfClass("Humanoid")
-    end
+    if c then return c, c:FindFirstChild("HumanoidRootPart"), c:FindFirstChildOfClass("Humanoid") end
 end
 
 local function protect()
@@ -88,10 +86,7 @@ local function loop()
         local char, _, hum = getChar()
         if char and hum and hum.Health > 0 then
             if hum.MaxHealth < CONFIG.MaxHealthTarget then
-                pcall(function()
-                    hum.MaxHealth = CONFIG.MaxHealthTarget
-                    hum.Health = CONFIG.MaxHealthTarget
-                end)
+                pcall(function() hum.MaxHealth = CONFIG.MaxHealthTarget; hum.Health = CONFIG.MaxHealthTarget end)
             end
             if hum.Health < hum.MaxHealth then
                 pcall(function() hum.Health = hum.MaxHealth end)
@@ -116,7 +111,7 @@ local function activate()
     protect()
     Runtime.thread = task.spawn(loop)
     giveHealItems()
-    if DRX.Notify then DRX.Notify("🛡️ Sun Shield ON — Minyak Ular & Perban ditaruh dekatmu") end
+    if DRX.Notify then DRX.Notify("🛡️ Sun Shield ON — item dipaksa masuk Kantong") end
     return true
 end
 
@@ -132,19 +127,4 @@ DRX.ToggleHandlers.SunShield = function(state)
     if state then return activate() else return deactivate() end
 end
 
-local prevOnChar = DRX.OnCharacterAdded
-DRX.OnCharacterAdded = function(...)
-    if prevOnChar then pcall(prevOnChar, ...) end
-    if Runtime.on then
-        task.wait(0.6)
-        protect()
-    end
-end
-
-local prevCleanup = DRX.CleanupBackend
-DRX.CleanupBackend = function(...)
-    if prevCleanup then pcall(prevCleanup, ...) end
-    deactivate()
-end
-
-print("[DRX][sunshield] sunshield.lua loaded.")
+print("[DRX][sunshield] sunshield.lua loaded (SERVER FORCE).")
