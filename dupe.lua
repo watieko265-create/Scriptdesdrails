@@ -1,6 +1,6 @@
 --========================================================
 -- features/dupe.lua | DRX HUB V5.0
--- Fitur: Bring Item + Dupe (Backpack + Sack + Fisik)
+-- Fitur: Bring Item + Aim/Ambil ke Kantong (Backpack + Sack + Fisik)
 -- Tidak butuh toggle — dipanggil via DRX.SpawnItemSmart()
 -- Dipanggil oleh: ui.lua (BRING), sunshield.lua (auto spawn)
 --========================================================
@@ -11,9 +11,6 @@ if not DRX then
 	return
 end
 
--- ═══════════════════════════════════════════════════════
--- IDEMPOTENT GUARD
--- ═══════════════════════════════════════════════════════
 if DRX._DUPE_LOADED then
 	print("[DRX][dupe] Sudah loaded sebelumnya, skip.")
 	return
@@ -21,6 +18,7 @@ end
 DRX._DUPE_LOADED = true
 
 local Players = game:GetService("Players")
+local ReplicatedStorage = game:GetService("ReplicatedStorage")
 local LocalPlayer = DRX.Player or Players.LocalPlayer
 
 -- ═══════════════════════════════════════════════════════
@@ -30,7 +28,7 @@ local CONFIG = {
 	MaxItemSize      = 18,
 	MinItemSize      = 0.2,
 	MaxSourceDist    = 800,
-	MaxScanNodes     = 4500, -- batas scan agar tidak freeze di map besar
+	MaxScanNodes     = 4500,
 
 	PhysicalSpacingX = 2.6,
 	PhysicalSpacingZ = 2.6,
@@ -42,6 +40,10 @@ local CONFIG = {
 
 	DefaultCount     = 10,
 	MaxCount         = 50,
+
+	AimItemOnBring   = true,     -- arahkan pandangan/karakter ke item terdekat saat diproses
+	AutoCollectDelay = 0.15,     -- jeda sebelum mencoba mengambil ke kantong/backpack
+	CollectRadius    = 25,       -- radius cek item di sekitar karakter untuk diambil
 }
 
 -- ═══════════════════════════════════════════════════════
@@ -166,6 +168,19 @@ local function isSmallItem(obj)
 	end
 
 	return false
+end
+
+-- ═══════════════════════════════════════════════════════
+-- ARAHKAN PANDANGAN KE TARGET ITEM
+-- ═══════════════════════════════════════════════════════
+local function aimAtPosition(targetPos)
+	if not CONFIG.AimItemOnBring or typeof(targetPos) ~= "Vector3" then return end
+	local cam = workspace.CurrentCamera
+	if cam then
+		pcall(function()
+			cam.CFrame = CFrame.lookAt(cam.CFrame.Position, targetPos, Vector3.yAxis)
+		end)
+	end
 end
 
 -- ═══════════════════════════════════════════════════════
@@ -304,7 +319,7 @@ local function addItemToSack(displayName, count)
 end
 
 -- ═══════════════════════════════════════════════════════
--- TEKNIK 2: CLONE TOOL KE BACKPACK
+-- TEKNIK 2: CLONE TOOL KE BACKPACK / KANTONG
 -- ═══════════════════════════════════════════════════════
 local function cloneToolsToBackpack(keys, count)
 	local template = findToolTemplate(keys)
@@ -327,29 +342,35 @@ local function cloneToolsToBackpack(keys, count)
 end
 
 -- ═══════════════════════════════════════════════════════
--- TEKNIK 3: SPAWN FISIK DI LANTAI
+-- TEKNIK 3: SPAWN FISIK & TRIGGER AMBIL KE KANTONG
 -- ═══════════════════════════════════════════════════════
 local function ensurePrompt(obj, displayName)
-	if not obj then return end
+	if not obj then return nil end
 	local existing = obj:FindFirstChildWhichIsA("ProximityPrompt", true)
 	if existing then
 		pcall(function()
 			existing.ObjectText = displayName
 			existing.ActionText = "Ambil"
+			existing.HoldDuration = 0
+			existing.MaxActivationDistance = 16
+			existing.RequiresLineOfSight = false
 			existing.Enabled = true
 		end)
-		return
+		return existing
 	end
 
+	local created = nil
 	pcall(function()
 		local p = Instance.new("ProximityPrompt")
 		p.ObjectText = displayName
 		p.ActionText = "Ambil"
 		p.HoldDuration = 0
-		p.MaxActivationDistance = 12
+		p.MaxActivationDistance = 16
 		p.RequiresLineOfSight = false
 		p.Parent = obj
+		created = p
 	end)
+	return created
 end
 
 local function computeSpawnPos(index, origin, myChar)
@@ -380,6 +401,55 @@ local function computeSpawnPos(index, origin, myChar)
 	return Vector3.new(pos.X, groundY, pos.Z)
 end
 
+local function triggerPromptSafe(prompt)
+	if not prompt or not prompt.Parent then return false end
+	if typeof(fireproximityprompt) == "function" then
+		local ok = pcall(function() fireproximityprompt(prompt, 1) end)
+		if ok then return true end
+	end
+	local okHold = pcall(function()
+		if prompt.InputHoldBegin and prompt.InputHoldEnd then
+			prompt:InputHoldBegin()
+			task.wait(0.05)
+			prompt:InputHoldEnd()
+		end
+	end)
+	return okHold
+end
+
+local function tryCollectIntoBag()
+	local myChar, myHrp = getPlayerCharAndHrp()
+	if not myChar or not myHrp then return end
+	local myPos = myHrp.Position
+
+	for _, obj in ipairs(workspace:GetDescendants()) do
+		if typeof(obj) == "Instance" and obj:GetAttribute("DRXDupe") then
+			local pos = getSafeObjPos(obj)
+			if pos and (pos - myPos).Magnitude <= CONFIG.CollectRadius then
+				aimAtPosition(pos)
+
+				local prompt = obj:FindFirstChildWhichIsA("ProximityPrompt", true)
+				if prompt then
+					triggerPromptSafe(prompt)
+				end
+
+				if DRX.PickupRemote then
+					pcall(function() DRX.PickupRemote:FireServer(obj) end)
+				end
+				if DRX.InteractRemote then
+					pcall(function() DRX.InteractRemote:FireServer(obj) end)
+				end
+				if DRX.DragRemote then
+					pcall(function() DRX.DragRemote:FireServer(obj) end)
+				end
+				if DRX.ActivateRemote then
+					pcall(function() DRX.ActivateRemote:FireServer(obj) end)
+				end
+			end
+		end
+	end
+end
+
 local function spawnPhysicalClones(template, displayName, count)
 	local myChar, myHrp = getPlayerCharAndHrp()
 	if not myChar or not myHrp then return 0 end
@@ -387,6 +457,7 @@ local function spawnPhysicalClones(template, displayName, count)
 	local origin = myHrp.CFrame
 	local parentTarget = workspace:FindFirstChild("RuntimeItems") or workspace
 	local placed = 0
+	local firstAimPos = nil
 
 	for i = 1, count do
 		local okClone, clone = pcall(function() return template:Clone() end)
@@ -399,14 +470,14 @@ local function spawnPhysicalClones(template, displayName, count)
 				if okBox and typeof(size) == "Vector3" then
 					halfY = size.Y * 0.5
 				end
-				pcall(function()
-					clone:PivotTo(CFrame.new(spawnPos + Vector3.new(0, halfY + 0.05, 0)))
-				end)
+				local finalPos = spawnPos + Vector3.new(0, halfY + 0.05, 0)
+				if not firstAimPos then firstAimPos = finalPos end
+				pcall(function() clone:PivotTo(CFrame.new(finalPos)) end)
 			elseif clone:IsA("BasePart") then
 				halfY = clone.Size.Y * 0.5
-				pcall(function()
-					clone.CFrame = CFrame.new(spawnPos + Vector3.new(0, halfY + 0.05, 0))
-				end)
+				local finalPos = spawnPos + Vector3.new(0, halfY + 0.05, 0)
+				if not firstAimPos then firstAimPos = finalPos end
+				pcall(function() clone.CFrame = CFrame.new(finalPos) end)
 			end
 
 			for _, desc in ipairs(clone:GetDescendants()) do
@@ -428,6 +499,10 @@ local function spawnPhysicalClones(template, displayName, count)
 		end
 	end
 
+	if firstAimPos then
+		aimAtPosition(firstAimPos)
+	end
+
 	return placed
 end
 
@@ -441,6 +516,7 @@ local function spawnFallbackPart(displayName, count)
 	local origin = myHrp.CFrame
 	local parentTarget = workspace:FindFirstChild("RuntimeItems") or workspace
 	local placed = 0
+	local firstAimPos = nil
 
 	local color = Color3.fromRGB(180, 120, 60)
 	local low = string.lower(tostring(displayName or ""))
@@ -455,11 +531,13 @@ local function spawnFallbackPart(displayName, count)
 
 	for i = 1, count do
 		local spawnPos = computeSpawnPos(i, origin, myChar)
+		local finalPos = spawnPos + Vector3.new(0, 0.75, 0)
+		if not firstAimPos then firstAimPos = finalPos end
 
 		local part = Instance.new("Part")
 		part.Name = tostring(displayName)
 		part.Size = Vector3.new(1.4, 1.4, 1.4)
-		part.Position = spawnPos + Vector3.new(0, 0.75, 0)
+		part.Position = finalPos
 		part.Anchored = true
 		part.CanCollide = false
 		part.Color = color
@@ -473,31 +551,11 @@ local function spawnFallbackPart(displayName, count)
 		end
 	end
 
+	if firstAimPos then
+		aimAtPosition(firstAimPos)
+	end
+
 	return placed
-end
-
--- ═══════════════════════════════════════════════════════
--- AUTO PICKUP UNTUK CLONE FISIK (via remote jika ada)
--- ═══════════════════════════════════════════════════════
-local function tryPickupClones()
-	if not DRX.DragRemote and not DRX.PickupRemote and not DRX.ActivateRemote then
-		return
-	end
-	task.wait(0.2)
-
-	for _, obj in ipairs(workspace:GetDescendants()) do
-		if obj:GetAttribute("DRXDupe") then
-			if DRX.DragRemote then
-				pcall(function() DRX.DragRemote:FireServer(obj) end)
-			end
-			if DRX.PickupRemote then
-				pcall(function() DRX.PickupRemote:FireServer(obj) end)
-			end
-			if DRX.ActivateRemote then
-				pcall(function() DRX.ActivateRemote:FireServer(obj) end)
-			end
-		end
-	end
 end
 
 -- ═══════════════════════════════════════════════════════
@@ -537,7 +595,8 @@ function DRX.SpawnItemSmart(displayName, count)
 	end)
 
 	task.spawn(function()
-		pcall(tryPickupClones)
+		task.wait(CONFIG.AutoCollectDelay)
+		pcall(tryCollectIntoBag)
 	end)
 
 	local total = toolsAdded + physicalAdded + sackAdded
@@ -582,9 +641,8 @@ DRX.SpawnPhysicalItem = function(displayName, count)
 	return spawnFallbackPart(displayName, count or CONFIG.DefaultCount)
 end
 
--- ═══════════════════════════════════════════════════════
--- LOG AKHIR
--- ═══════════════════════════════════════════════════════
+DRX.CollectNearbyDupes = tryCollectIntoBag
+
 log("════════════════════════════════════════")
 log("  dupe.lua loaded")
 log("  ECS ready  : " .. tostring(DRX.ECS and DRX.ECS.ready))
