@@ -1,5 +1,5 @@
 --========================================================
--- main.lua | DRX HUB V5.0 — LOADER 5 FITUR
+-- main.lua | DRX HUB V5.0 — LOADER 5 FITUR + ECS CORE
 --========================================================
 
 local GITHUB_USER   = "watieko265-create"
@@ -14,7 +14,6 @@ local BASE_URL = string.format(
 local RunService = game:GetService("RunService")
 local Players = game:GetService("Players")
 
--- Bersihkan sesi lama
 if _G.DRX and _G.DRX._Loaded then
     pcall(function()
         if _G.DRX.CleanupBackend then _G.DRX.CleanupBackend() end
@@ -34,12 +33,13 @@ if _G.DRX and _G.DRX._Loaded then
             end
         end
     end)
+    local shadow = workspace:FindFirstChild("DRX_ShadowBody")
+    if shadow then shadow:Destroy() end
 end
 
 _G.DRX = {}
 local DRX = _G.DRX
 DRX._Loaded = true
-
 DRX.Player = Players.LocalPlayer
 DRX.PlayerGui = DRX.Player:WaitForChild("PlayerGui")
 DRX.RunService = RunService
@@ -49,71 +49,7 @@ DRX.ToggleState = {
     CamLock = false, AimLock = false, SunShield = false, TrainSpeed = false
 }
 DRX.ToggleHandlers = {}
-
-DRX.Notify = DRX.Notify or function(msg) print("[DRX] " .. tostring(msg)) end
-
-function DRX.RegisterFeature(nameOrKey, opts)
-    opts = opts or {}
-    local key = opts.ToggleKey or opts.Key or nameOrKey
-    local act = opts.Activate or opts.Start or opts.Enable
-    local deact = opts.Deactivate or opts.Stop or opts.Disable
-    DRX.ToggleHandlers[key] = function(state)
-        if state then
-            if act then local ok, r = pcall(act); return ok and r ~= false end
-            return true
-        else
-            if deact then local ok, r = pcall(deact); return ok and r ~= false end
-            return true
-        end
-    end
-    DRX.ToggleHandlers[nameOrKey] = DRX.ToggleHandlers[key]
-end
-
-local ALIASES = {
-    CamLock = {"Camera", "ThirdPerson"},
-    AimLock = {"Aimlock", "Aimbot"},
-    SunShield = {"Sunshield"},
-    TrainSpeed = {"Train", "FastTrain"},
-}
-
-function DRX.HandleToggle(key, state)
-    local h = DRX.ToggleHandlers[key]
-    if not h then
-        local lower = string.lower(key)
-        for k, fn in pairs(DRX.ToggleHandlers) do
-            if string.lower(k) == lower then h = fn; break end
-        end
-    end
-    if not h then
-        for _, alt in ipairs(ALIASES[key] or {}) do
-            if DRX.ToggleHandlers[alt] then h = DRX.ToggleHandlers[alt]; break end
-        end
-    end
-    if not h then
-        local startFn = DRX["Start" .. key]
-        local stopFn = DRX["Stop" .. key]
-        if type(startFn) == "function" or type(stopFn) == "function" then
-            h = function(st)
-                if st then
-                    if startFn then local ok, r = pcall(startFn); return ok and r ~= false end
-                else
-                    if stopFn then local ok, r = pcall(stopFn); return ok and r ~= false end
-                end
-                return true
-            end
-        end
-    end
-    if not h then
-        if state and DRX.Notify then DRX.Notify("Modul " .. tostring(key) .. " belum terhubung") end
-        return false
-    end
-    local ok, res = pcall(h, state)
-    if not ok then
-        warn("[DRX] Handler '" .. tostring(key) .. "' error: " .. tostring(res))
-        return false
-    end
-    return res ~= false
-end
+DRX.Notify = function(msg) print("[DRX] " .. tostring(msg)) end
 
 local function httpGet(url)
     local ok, res = pcall(function() return game:HttpGet(url) end)
@@ -139,7 +75,74 @@ local function loadFile(file)
     return true, #content
 end
 
--- Urutan: ui dulu -> dupe -> fitur
+-- 1) Load core.lua dulu supaya DRX.ECS & remote terbentuk
+local okCore, infoCore = loadFile("core.lua")
+if okCore then print("[DRX] ✅ core.lua (" .. tostring(infoCore) .. " bytes)")
+else warn("[DRX] ❌ core.lua: " .. tostring(infoCore)) end
+
+-- 2) Simpan fungsi core sebelum dibridge
+local coreHandleToggle = DRX.HandleToggle
+local coreRegisterFeature = DRX.RegisterFeature
+
+DRX.RegisterFeature = function(nameOrKey, opts)
+    opts = opts or {}
+    local key = opts.ToggleKey or opts.Key or nameOrKey
+    local act = opts.Activate or opts.Start or opts.Enable
+    local deact = opts.Deactivate or opts.Stop or opts.Disable
+    if act or deact then
+        DRX.ToggleHandlers[key] = function(state)
+            if state then
+                if act then local ok, r = pcall(act); return ok and r ~= false end
+                return true
+            else
+                if deact then local ok, r = pcall(deact); return ok and r ~= false end
+                return true
+            end
+        end
+        DRX.ToggleHandlers[nameOrKey] = DRX.ToggleHandlers[key]
+    end
+    if type(coreRegisterFeature) == "function" and coreRegisterFeature ~= DRX.RegisterFeature then
+        pcall(coreRegisterFeature, nameOrKey, opts)
+    end
+end
+
+local ALIASES = {
+    Teleport   = {"TeleportMap","Tp"},
+    TrainSpeed = {"Train","FastTrain"},
+    SunShield  = {"Sunshield"},
+    CamLock    = {"Camera","ThirdPerson"},
+    AimLock    = {"Aimlock","Aimbot"},
+}
+
+function DRX.HandleToggle(key, state)
+    local h = DRX.ToggleHandlers[key]
+    if not h then
+        local lower = string.lower(key)
+        for k, fn in pairs(DRX.ToggleHandlers) do
+            if string.lower(k) == lower then h = fn; break end
+        end
+    end
+    if not h then
+        for _, alt in ipairs(ALIASES[key] or {}) do
+            if DRX.ToggleHandlers[alt] then h = DRX.ToggleHandlers[alt]; break end
+        end
+    end
+    if h then
+        local ok, res = pcall(h, state)
+        if not ok then
+            warn("[DRX] Handler '" .. tostring(key) .. "' error: " .. tostring(res))
+            return false
+        end
+        return res ~= false
+    end
+    if type(coreHandleToggle) == "function" and coreHandleToggle ~= DRX.HandleToggle then
+        local ok, res = pcall(coreHandleToggle, key, state)
+        if ok and res ~= false then return true end
+    end
+    if state and DRX.Notify then DRX.Notify("Modul " .. tostring(key) .. " belum terhubung") end
+    return false
+end
+
 local FILES = {
     "ui.lua",
     "dupe.lua",
@@ -150,10 +153,10 @@ local FILES = {
 }
 
 print("════════════════════════════════════════════════════════")
-print("  DRX HUB V5.0 | LOADER 5 FITUR")
+print("  DRX HUB V5.0 | LOADER 5 FITUR + ECS")
 print("════════════════════════════════════════════════════════")
 
-local loaded, failed = 0, 0
+local loaded, failed = okCore and 1 or 0, (not okCore) and 1 or 0
 for i, file in ipairs(FILES) do
     local ok, info = loadFile(file)
     if ok then
@@ -167,8 +170,4 @@ for i, file in ipairs(FILES) do
 end
 
 print(string.format("[DRX] Selesai. Loaded: %d | Failed: %d", loaded, failed))
-if DRX.Notify then
-    if failed == 0 then DRX.Notify("DRX HUB siap! 5 fitur aktif 🎉")
-    else DRX.Notify("⚠️ " .. failed .. " modul gagal") end
-end
 return DRX
