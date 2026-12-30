@@ -1,364 +1,442 @@
 --========================================================
--- aimlock.lua | DRX HUB V5.0 — SMOOTH HEAD AIMLOCK
--- Tanpa geter: priority Camera+300, hysteresis target,
--- smoothing posisi kepala & rotasi, kompatibel CamLock & ShadowBody
+-- features/aimlock.lua | DRX HUB V5.0
+-- Fitur: Aimlock Kepala — kamera lock ke head musuh + crosshair
+-- ToggleKey: "AimLock" (sesuai ui.lua)
 --========================================================
 
-local Players = game:GetService("Players")
-local RunService = game:GetService("RunService")
-
 local DRX = _G.DRX
-if not DRX then return warn("[DRX][aimlock] hub belum siap") end
+if not DRX then
+	warn("[DRX][aimlock] core.lua belum di-load.")
+	return
+end
 
-local Player = DRX.Player or Players.LocalPlayer
-local PlayerGui = DRX.PlayerGui or Player:WaitForChild("PlayerGui")
+local Players = game:GetService("Players")
+local RunService = DRX.RunService or game:GetService("RunService")
+local UIS = game:GetService("UserInputService")
 
-DRX.ToggleHandlers = DRX.ToggleHandlers or {}
+local LocalPlayer = DRX.Player or Players.LocalPlayer
 
+-- ═══════════════════════════════════════════════════════
+-- KONFIGURASI
+-- ═══════════════════════════════════════════════════════
 local CONFIG = {
-    MaxRange = 400,
-    SmoothSpeed = 14,          -- rotasi kamera
-    TargetSmoothSpeed = 20,    -- smoothing titik bidik (kepala musuh)
-    TargetHoldTime = 0.35,     -- tahan target agar tidak gonta-ganti/geter
-    FOVDotMin = 0.15,          -- target harus di depan kamera
-    ThirdPersonDist = 9,       -- jarak kamera saat CamLock ON
-    CrosshairSize = 6,
-    CrosshairColor = Color3.fromRGB(255, 60, 60),
-    CrosshairOutline = Color3.fromRGB(255, 255, 255),
+	MaxRange = 350,              -- radius deteksi musuh (stud)
+	Smoothness = 0.25,           -- 0 = instant, makin besar makin halus (0.15 - 0.35 disarankan)
+	CrosshairSize = 6,           -- ukuran crosshair (pixel)
+	CrosshairColor = Color3.fromRGB(255, 60, 60),
+	CrosshairOutline = Color3.fromRGB(255, 255, 255),
+	FaceEnemy = true,            -- putar karakter menghadap musuh saat lock
+	LockMouseCenter = false,     -- true hanya jika game memang memakai center lock (bisa memicu getar di beberapa game)
+	TargetPriority = "distance", -- "distance" atau "nearest-to-cursor"
+	IgnoreTeam = true,           -- skip pemain satu tim
+	IgnoreDead = true,           -- skip musuh mati
+	IgnoreNPC = false,           -- false = ikut lock ke NPC
+	NpcScanInterval = 0.35,      -- jeda scan NPC (detik) agar tidak lag
 }
 
-local WEAPON_KEYWORDS = {
-    "revolver","shotgun","rifle","pistol","gun","senjata","senapan","sniper","smg","weapon"
-}
-local NON_WEAPON_KEYWORDS = {
-    "pisau","knife","sekop","shovel","kantong","bag",
-    "bandage","perban","snake","minyak","coal","batu",
-    "gold","emas","dynamite","molotov","ammo","peluru","lantern"
-}
-
+-- ═══════════════════════════════════════════════════════
+-- STATE
+-- ═══════════════════════════════════════════════════════
 local Runtime = {
-    on = false,
-    crosshairGui = nil,
-    renderBindName = "DRX_Aimlock_Target",
-    lastStep = 0,
-    target = nil,
-    targetHoldUntil = 0,
-    smoothedAim = nil,
-    smoothedTargetChar = nil,
+	on = false,
+	crosshairGui = nil,
+	crosshairDot = nil,
+	renderBindName = "DRX_Aimlock_Target",
+	lastTargetName = "",
+	cachedNpcs = {},
+	lastNpcScan = 0,
+	savedAutoRotate = nil,
+	savedMouseBehavior = nil,
+	charAddedConn = nil,
 }
 
-local targetCache = {}
-local lastScan = 0
-
--- Bersihkan sisa lama
-pcall(function() RunService:UnbindFromRenderStep(Runtime.renderBindName) end)
-local oldCross = PlayerGui:FindFirstChild("DRX_AimlockCrosshair")
-if oldCross then oldCross:Destroy() end
-
-local function getActiveChar()
-    if DRX.GetActiveCharacter then
-        local c = DRX.GetActiveCharacter()
-        if c then return c end
-    end
-    local shadow = workspace:FindFirstChild("DRX_ShadowBody")
-    if shadow then return shadow end
-    return Player.Character
+-- ═══════════════════════════════════════════════════════
+-- HELPER — Karakter & Tim
+-- ═══════════════════════════════════════════════════════
+local function getMyChar()
+	local c = LocalPlayer and LocalPlayer.Character
+	if c then
+		return c, c:FindFirstChild("HumanoidRootPart"), c:FindFirstChildOfClass("Humanoid")
+	end
+	return nil, nil, nil
 end
 
-local function isWeaponEquipped()
-    local char = getActiveChar()
-    local tool = char and char:FindFirstChildOfClass("Tool")
-    if not tool then return false end
-    local name = string.lower(tool.Name or "")
-
-    for _, bad in ipairs(NON_WEAPON_KEYWORDS) do
-        if name:find(bad, 1, true) then return false end
-    end
-    for _, kw in ipairs(WEAPON_KEYWORDS) do
-        if name:find(kw, 1, true) then return true end
-    end
-    if tool:GetAttribute("IsWeapon") == true or tool:GetAttribute("Weapon") == true then
-        return true
-    end
-    return false
+local function isSameTeam(player)
+	if not CONFIG.IgnoreTeam or not LocalPlayer then return false end
+	local ok, same = pcall(function()
+		return player.Team ~= nil and LocalPlayer.Team ~= nil and player.Team == LocalPlayer.Team
+	end)
+	return ok and same
 end
 
-local function isFriendlyTarget(char)
-    local plr = Players:GetPlayerFromCharacter(char)
-    if plr then
-        if plr == Player then return true end
-        if plr.Team and Player.Team and plr.Team == Player.Team then return true end
-        return false
-    end
-    local nm = string.lower(char.Name or "")
-    for _, kw in ipairs({"banker","trader","shop","vendor","penjual","teller"}) do
-        if nm:find(kw, 1, true) then return true end
-    end
-    return false
+local function isValidTarget(char, hum)
+	if not char or not char.Parent or not hum or not hum.Parent then return false end
+	if LocalPlayer and char == LocalPlayer.Character then return false end
+	if CONFIG.IgnoreDead and hum.Health <= 0 then return false end
+
+	local targetPlayer = Players:GetPlayerFromCharacter(char)
+	if targetPlayer then
+		if LocalPlayer and targetPlayer == LocalPlayer then return false end
+		if isSameTeam(targetPlayer) then return false end
+		return true
+	end
+
+	return not CONFIG.IgnoreNPC
 end
 
-local function refreshTargets()
-    local now = os.clock()
-    if now - lastScan < 0.35 then return end
-    lastScan = now
-    targetCache = {}
-
-    for _, plr in ipairs(Players:GetPlayers()) do
-        if plr ~= Player then
-            local char = plr.Character
-            local hum = char and char:FindFirstChildOfClass("Humanoid")
-            local head = char and (char:FindFirstChild("Head") or char:FindFirstChild("HumanoidRootPart"))
-            if char and hum and head and hum.Health > 0 and not isFriendlyTarget(char) then
-                targetCache[#targetCache + 1] = {char = char, hum = hum, head = head}
-            end
-        end
-    end
-
-    local ok, desc = pcall(function() return workspace:GetDescendants() end)
-    if ok then
-        for _, obj in ipairs(desc) do
-            if obj:IsA("Model") and obj.Name ~= "DRX_ShadowBody" then
-                local hum = obj:FindFirstChildOfClass("Humanoid")
-                if hum and hum.Health > 0 then
-                    local plr = Players:GetPlayerFromCharacter(obj)
-                    if not plr and not isFriendlyTarget(obj) then
-                        local head = obj:FindFirstChild("Head") or obj:FindFirstChild("HumanoidRootPart") or obj.PrimaryPart
-                        if head then
-                            targetCache[#targetCache + 1] = {char = obj, hum = hum, head = head}
-                        end
-                    end
-                end
-            end
-        end
-    end
+local function getHeadPart(char)
+	return char:FindFirstChild("Head")
+		or char:FindFirstChild("HumanoidRootPart")
+		or char.PrimaryPart
 end
 
-local function isTargetValid(t, myChar, camPos, camLook)
-    if not t or not t.char or not t.char.Parent then return false end
-    if not t.hum or t.hum.Health <= 0 then return false end
-    if not t.head or not t.head.Parent then return false end
-    if t.char == myChar then return false end
-    local pos = t.head.Position
-    local dist = (pos - camPos).Magnitude
-    if dist > CONFIG.MaxRange or dist < 0.5 then return false end
-    local dot = camLook:Dot((pos - camPos).Unit)
-    return dot > -0.05 -- jangan lock yang terlalu di belakang
+local function refreshNpcCache(myChar)
+	local now = os.clock()
+	if now - Runtime.lastNpcScan < CONFIG.NpcScanInterval then
+		return
+	end
+	Runtime.lastNpcScan = now
+
+	local list = {}
+	for _, obj in ipairs(workspace:GetDescendants()) do
+		if obj:IsA("Model") and (not myChar or not obj:IsDescendantOf(myChar)) then
+			if not Players:GetPlayerFromCharacter(obj) then
+				local hum = obj:FindFirstChildOfClass("Humanoid")
+				if hum then
+					table.insert(list, { model = obj, hum = hum })
+				end
+			end
+		end
+	end
+	Runtime.cachedNpcs = list
 end
 
-local function pickTarget(myChar, camPos, camLook)
-    refreshTargets()
-    local now = os.clock()
+local function getCursorScreenPos(cam)
+	if CONFIG.LockMouseCenter then
+		local vp = cam.ViewportSize
+		return Vector2.new(vp.X * 0.5, vp.Y * 0.5)
+	end
+	local loc = UIS:GetMouseLocation()
+	return Vector2.new(loc.X, loc.Y)
+end
 
-    -- Hysteresis: pertahankan target lama jika masih valid
-    if Runtime.target and now < Runtime.targetHoldUntil then
-        if isTargetValid(Runtime.target, myChar, camPos, camLook) then
-            return Runtime.target
-        end
-    end
+local function findNearestEnemy()
+	local myChar, myHrp = getMyChar()
+	local cam = workspace.CurrentCamera
+	if not myChar or not myHrp or not cam then return nil end
 
-    local best, bestScore = nil, math.huge
-    for _, t in ipairs(targetCache) do
-        if isTargetValid(t, myChar, camPos, camLook) then
-            local pos = t.head.Position
-            local dist = (pos - camPos).Magnitude
-            local dot = camLook:Dot((pos - camPos).Unit)
-            if dot >= CONFIG.FOVDotMin then
-                local score = dist * 0.02 + (1 - dot) * 2.0
-                if score < bestScore then
-                    bestScore = score
-                    best = t
-                end
-            end
-        end
-    end
+	local myPos = myHrp.Position
+	local cursorPos = getCursorScreenPos(cam)
+	local best = nil
+	local bestMetric = math.huge
 
-    if best then
-        Runtime.target = best
-        Runtime.targetHoldUntil = now + CONFIG.TargetHoldTime
-        if Runtime.smoothedTargetChar ~= best.char then
-            Runtime.smoothedTargetChar = best.char
-            Runtime.smoothedAim = best.head.Position
-        end
-    else
-        Runtime.target = nil
-        Runtime.smoothedTargetChar = nil
-        Runtime.smoothedAim = nil
-    end
+	local function evaluateCandidate(char, hum)
+		if not isValidTarget(char, hum) then return end
+		local head = getHeadPart(char)
+		if not head then return end
 
-    return best
+		local dist = (head.Position - myPos).Magnitude
+		if dist > CONFIG.MaxRange then return end
+
+		local metric = dist
+		if CONFIG.TargetPriority == "nearest-to-cursor" then
+			local screenPos, onScreen = cam:WorldToViewportPoint(head.Position)
+			if not onScreen or screenPos.Z <= 0 then return end
+			metric = (Vector2.new(screenPos.X, screenPos.Y) - cursorPos).Magnitude
+		end
+
+		if metric < bestMetric then
+			bestMetric = metric
+			best = {
+				char = char,
+				hum = hum,
+				head = head,
+				dist = dist,
+				name = char.Name,
+			}
+		end
+	end
+
+	-- Cek pemain terlebih dahulu (lebih cepat & akurat)
+	for _, plr in ipairs(Players:GetPlayers()) do
+		if plr ~= LocalPlayer and plr.Character then
+			local hum = plr.Character:FindFirstChildOfClass("Humanoid")
+			if hum then
+				evaluateCandidate(plr.Character, hum)
+			end
+		end
+	end
+
+	-- Cek NPC dari cache jika diaktifkan
+	if not CONFIG.IgnoreNPC then
+		refreshNpcCache(myChar)
+		for _, entry in ipairs(Runtime.cachedNpcs) do
+			if entry.model and entry.hum then
+				evaluateCandidate(entry.model, entry.hum)
+			end
+		end
+	end
+
+	return best
+end
+
+-- ═══════════════════════════════════════════════════════
+-- CROSSHAIR
+-- ═══════════════════════════════════════════════════════
+local function getParentGui()
+	if DRX.PlayerGui then return DRX.PlayerGui end
+	if LocalPlayer then return LocalPlayer:FindFirstChildOfClass("PlayerGui") end
+	return nil
 end
 
 local function createCrosshair()
-    if Runtime.crosshairGui and Runtime.crosshairGui.Parent then return end
-    local gui = Instance.new("ScreenGui")
-    gui.Name = "DRX_AimlockCrosshair"
-    gui.ResetOnSpawn = false
-    gui.IgnoreGuiInset = true
-    gui.DisplayOrder = 150
-    gui.Parent = PlayerGui
-    Runtime.crosshairGui = gui
+	if Runtime.crosshairGui and Runtime.crosshairGui.Parent then return end
+	local parentGui = getParentGui()
+	if not parentGui then return end
 
-    local dot = Instance.new("Frame")
-    dot.AnchorPoint = Vector2.new(0.5, 0.5)
-    dot.Position = UDim2.fromScale(0.5, 0.5)
-    dot.Size = UDim2.fromOffset(CONFIG.CrosshairSize, CONFIG.CrosshairSize)
-    dot.BackgroundColor3 = CONFIG.CrosshairColor
-    dot.BorderSizePixel = 0
-    dot.ZIndex = 200
-    dot.Parent = gui
-    local corner = Instance.new("UICorner")
-    corner.CornerRadius = UDim.new(1, 0)
-    corner.Parent = dot
-    local stroke = Instance.new("UIStroke")
-    stroke.Color = CONFIG.CrosshairOutline
-    stroke.Thickness = 1.5
-    stroke.Parent = dot
-end
+	local gui = Instance.new("ScreenGui")
+	gui.Name = "DRX_AimlockCrosshair"
+	gui.ResetOnSpawn = false
+	gui.IgnoreGuiInset = true
+	gui.DisplayOrder = 150
+	gui.Parent = parentGui
+	Runtime.crosshairGui = gui
 
-local function setCrosshairVisible(v)
-    if Runtime.crosshairGui then Runtime.crosshairGui.Enabled = v end
+	local dot = Instance.new("Frame")
+	dot.Name = "Dot"
+	dot.AnchorPoint = Vector2.new(0.5, 0.5)
+	dot.Position = UDim2.fromScale(0.5, 0.5)
+	dot.Size = UDim2.fromOffset(CONFIG.CrosshairSize, CONFIG.CrosshairSize)
+	dot.BackgroundColor3 = CONFIG.CrosshairColor
+	dot.BorderSizePixel = 0
+	dot.ZIndex = 200
+	dot.Parent = gui
+	Runtime.crosshairDot = dot
+
+	local corner = Instance.new("UICorner")
+	corner.CornerRadius = UDim.new(1, 0)
+	corner.Parent = dot
+
+	local stroke = Instance.new("UIStroke")
+	stroke.Color = CONFIG.CrosshairOutline
+	stroke.Thickness = 1.5
+	stroke.Parent = dot
+
+	local offsets = {
+		{ UDim2.fromOffset(2, 8), UDim2.new(0.5, 0, 0.5, -10) },
+		{ UDim2.fromOffset(2, 8), UDim2.new(0.5, 0, 0.5, 10) },
+		{ UDim2.fromOffset(8, 2), UDim2.new(0.5, -10, 0.5, 0) },
+		{ UDim2.fromOffset(8, 2), UDim2.new(0.5, 10, 0.5, 0) },
+	}
+
+	for i, cfg in ipairs(offsets) do
+		local line = Instance.new("Frame")
+		line.Name = "Line" .. i
+		line.AnchorPoint = Vector2.new(0.5, 0.5)
+		line.Size = cfg[1]
+		line.Position = cfg[2]
+		line.BackgroundColor3 = CONFIG.CrosshairColor
+		line.BorderSizePixel = 0
+		line.ZIndex = 200
+		line.Parent = gui
+	end
 end
 
 local function destroyCrosshair()
-    if Runtime.crosshairGui then
-        pcall(function() Runtime.crosshairGui:Destroy() end)
-        Runtime.crosshairGui = nil
-    end
+	if Runtime.crosshairGui then
+		pcall(function() Runtime.crosshairGui:Destroy() end)
+		Runtime.crosshairGui = nil
+		Runtime.crosshairDot = nil
+	end
 end
 
-local function computeDesiredCamera(myChar, myHRP, myHead, aimPoint, cam, camLockOn)
-    local camPos, upVec
-
-    if camLockOn then
-        -- Third-person stabil: posisi kamera dihitung dari posisi pemain & target (bukan dari LookVector frame lalu)
-        local headPos = myHead and myHead.Position or myHRP.Position
-        local flat = Vector3.new(aimPoint.X - headPos.X, 0, aimPoint.Z - headPos.Z)
-        if flat.Magnitude < 0.1 then
-            flat = Vector3.new(myHRP.CFrame.LookVector.X, 0, myHRP.CFrame.LookVector.Z)
-        end
-        if flat.Magnitude < 0.1 then flat = Vector3.new(0, 0, -1) end
-        flat = flat.Unit
-
-        local focus = headPos + Vector3.new(0, 1.2, 0)
-        local desiredPos = focus - flat * CONFIG.ThirdPersonDist
-
-        local params = RaycastParams.new()
-        params.FilterType = Enum.RaycastFilterType.Blacklist
-        params.FilterDescendantsInstances = {myChar, workspace:FindFirstChild("DRX_ShadowBody"), Player.Character}
-        local ray = workspace:Raycast(focus, desiredPos - focus, params)
-        if ray then
-            desiredPos = ray.Position + ray.Normal * 0.4
-        end
-        camPos = desiredPos
-
-        local dir = aimPoint - camPos
-        upVec = (math.abs(dir.Unit.Y) > 0.985) and Vector3.new(1, 0, 0) or Vector3.new(0, 1, 0)
-        return CFrame.lookAt(camPos, aimPoint, upVec)
-    else
-        -- Kamera default/first-person: pertahankan posisi kamera, hanya rotasi menghadap kepala
-        camPos = cam.CFrame.Position
-        local dir = aimPoint - camPos
-        upVec = (math.abs(dir.Unit.Y) > 0.985) and cam.CFrame.RightVector or Vector3.new(0, 1, 0)
-        return CFrame.lookAt(camPos, aimPoint, upVec)
-    end
+-- ═══════════════════════════════════════════════════════
+-- HELPER — Rotasi Karakter Tanpa Bentrok AutoRotate
+-- ═══════════════════════════════════════════════════════
+local function syncAutoRotate(hum, lockFacing)
+	if not hum then return end
+	if lockFacing then
+		if Runtime.savedAutoRotate == nil then
+			Runtime.savedAutoRotate = hum.AutoRotate
+		end
+		if hum.AutoRotate then
+			hum.AutoRotate = false
+		end
+	elseif Runtime.savedAutoRotate ~= nil then
+		hum.AutoRotate = Runtime.savedAutoRotate
+		Runtime.savedAutoRotate = nil
+	end
 end
 
-local function aimStep()
-    if not Runtime.on then return end
-    if not isWeaponEquipped() then
-        setCrosshairVisible(false)
-        return
-    end
+-- ═══════════════════════════════════════════════════════
+-- CORE AIMLOCK (dipanggil tiap frame via BindToRenderStep)
+-- ═══════════════════════════════════════════════════════
+local function aimlockStep(dt)
+	if not Runtime.on then return end
 
-    local cam = workspace.CurrentCamera
-    if not cam then return end
+	local cam = workspace.CurrentCamera
+	if not cam then return end
 
-    local myChar = getActiveChar()
-    local myHRP = myChar and myChar:FindFirstChild("HumanoidRootPart")
-    local myHead = myChar and (myChar:FindFirstChild("Head") or myHRP)
-    if not myChar or not myHRP or not myHead then
-        setCrosshairVisible(false)
-        return
-    end
+	local _, myHrp, myHum = getMyChar()
+	local target = findNearestEnemy()
 
-    local target = pickTarget(myChar, cam.CFrame.Position, cam.CFrame.LookVector)
-    if not target or not target.head then
-        setCrosshairVisible(false)
-        return
-    end
+	if target and target.head then
+		local camPos = cam.CFrame.Position
+		local targetPos = target.head.Position
 
-    setCrosshairVisible(true)
+		if (targetPos - camPos).Magnitude > 0.05 then
+			local desired = CFrame.lookAt(camPos, targetPos)
+			-- Faktor alpha stabil terhadap framerate agar tidak patah-patah
+			local responsiveness = math.clamp(1 - CONFIG.Smoothness, 0.05, 1)
+			local alpha = 1 - math.exp(-responsiveness * 18 * math.clamp(dt or (1 / 60), 0.001, 0.05))
+			cam.CFrame = cam.CFrame:Lerp(desired, math.clamp(alpha, 0, 1))
+		end
 
-    local now = os.clock()
-    local dt = math.clamp(now - Runtime.lastStep, 0.001, 0.1)
-    Runtime.lastStep = now
+		if CONFIG.FaceEnemy and myHrp then
+			syncAutoRotate(myHum, true)
+			local lookPos = Vector3.new(targetPos.X, myHrp.Position.Y, targetPos.Z)
+			if (lookPos - myHrp.Position).Magnitude > 0.25 then
+				local desiredHrp = CFrame.lookAt(myHrp.Position, lookPos)
+				myHrp.CFrame = myHrp.CFrame:Lerp(desiredHrp, 0.35)
+			end
+		else
+			syncAutoRotate(myHum, false)
+		end
 
-    -- Smoothing titik bidik (kepala musuh) agar tidak geter mengikuti bobbing animasi
-    if not Runtime.smoothedAim then
-        Runtime.smoothedAim = target.head.Position
-    else
-        local tAlpha = 1 - math.exp(-CONFIG.TargetSmoothSpeed * dt)
-        Runtime.smoothedAim = Runtime.smoothedAim:Lerp(target.head.Position, tAlpha)
-    end
+		if Runtime.crosshairDot then
+			Runtime.crosshairDot.BackgroundColor3 = CONFIG.CrosshairColor
+		end
+		Runtime.lastTargetName = target.name
+	else
+		syncAutoRotate(myHum, false)
+		if Runtime.crosshairDot then
+			Runtime.crosshairDot.BackgroundColor3 = Color3.fromRGB(180, 80, 80)
+		end
+		Runtime.lastTargetName = ""
+	end
 
-    local camLockOn = DRX.ToggleState and DRX.ToggleState.CamLock == true
-    local desiredCF = computeDesiredCamera(myChar, myHRP, myHead, Runtime.smoothedAim, cam, camLockOn)
-
-    local rotAlpha = 1 - math.exp(-CONFIG.SmoothSpeed * dt)
-    local newCF = cam.CFrame:Lerp(desiredCF, rotAlpha)
-    -- Pastikan posisi tetap valid & tidak roll: bangun ulang lookAt dengan posisi hasil & up world Y
-    local finalPos = camLockOn and desiredCF.Position or cam.CFrame.Position
-    local dir = Runtime.smoothedAim - finalPos
-    if dir.Magnitude > 0.5 then
-        local up = (math.abs(dir.Unit.Y) > 0.985) and Vector3.new(1, 0, 0) or Vector3.new(0, 1, 0)
-        cam.CFrame = CFrame.lookAt(finalPos, finalPos + (newCF.LookVector * 10), up)
-    end
+	if CONFIG.LockMouseCenter then
+		pcall(function()
+			if UIS.MouseBehavior ~= Enum.MouseBehavior.LockCenter then
+				UIS.MouseBehavior = Enum.MouseBehavior.LockCenter
+			end
+		end)
+	end
 end
 
+-- ═══════════════════════════════════════════════════════
+-- ACTIVATE / DEACTIVATE
+-- ═══════════════════════════════════════════════════════
 local function activate()
-    if Runtime.on then return true end
-    Runtime.on = true
-    Runtime.lastStep = os.clock()
+	if Runtime.on then return true end
+	Runtime.on = true
+	Runtime.lastNpcScan = 0
 
-    createCrosshair()
-    setCrosshairVisible(false)
+	createCrosshair()
 
-    pcall(function() RunService:UnbindFromRenderStep(Runtime.renderBindName) end)
-    -- Priority +300: setelah camera.lua (+100) & semua script kamera game -> tidak geter
-    RunService:BindToRenderStep(
-        Runtime.renderBindName,
-        Enum.RenderPriority.Camera.Value + 300,
-        aimStep
-    )
+	if CONFIG.LockMouseCenter then
+		pcall(function()
+			Runtime.savedMouseBehavior = UIS.MouseBehavior
+			UIS.MouseBehavior = Enum.MouseBehavior.LockCenter
+		end)
+	end
 
-    if DRX.Notify then DRX.Notify("🎯 Aimlock Kepala ON — bidik halus otomatis saat pegang senjata") end
-    return true
+	if LocalPlayer and not Runtime.charAddedConn then
+		Runtime.charAddedConn = LocalPlayer.CharacterAdded:Connect(function(newChar)
+			Runtime.savedAutoRotate = nil
+			task.defer(function()
+				if not Runtime.on then return end
+				local hum = newChar:FindFirstChildOfClass("Humanoid")
+				if hum and CONFIG.FaceEnemy then
+					syncAutoRotate(hum, true)
+				end
+			end)
+		end)
+	end
+
+	pcall(function()
+		RunService:UnbindFromRenderStep(Runtime.renderBindName)
+	end)
+
+	RunService:BindToRenderStep(
+		Runtime.renderBindName,
+		Enum.RenderPriority.Camera.Value + 1,
+		aimlockStep
+	)
+
+	if DRX.Notify then
+		DRX.Notify("🎯 Aimlock Kepala ON")
+	end
+	return true
 end
 
 local function deactivate()
-    Runtime.on = false
-    Runtime.target = nil
-    Runtime.smoothedAim = nil
-    Runtime.smoothedTargetChar = nil
+	Runtime.on = false
 
-    pcall(function() RunService:UnbindFromRenderStep(Runtime.renderBindName) end)
-    destroyCrosshair()
+	pcall(function()
+		RunService:UnbindFromRenderStep(Runtime.renderBindName)
+	end)
 
-    if DRX.Notify then DRX.Notify("🎯 Aimlock Kepala OFF") end
-    return true
+	if Runtime.charAddedConn then
+		Runtime.charAddedConn:Disconnect()
+		Runtime.charAddedConn = nil
+	end
+
+	local _, _, myHum = getMyChar()
+	syncAutoRotate(myHum, false)
+
+	destroyCrosshair()
+
+	if CONFIG.LockMouseCenter or Runtime.savedMouseBehavior then
+		pcall(function()
+			UIS.MouseBehavior = Runtime.savedMouseBehavior or Enum.MouseBehavior.Default
+		end)
+		Runtime.savedMouseBehavior = nil
+	end
+
+	local cam = workspace.CurrentCamera
+	if cam then
+		pcall(function()
+			if cam.CameraType == Enum.CameraType.Scriptable then
+				cam.CameraType = Enum.CameraType.Custom
+			end
+			if myHum then
+				cam.CameraSubject = myHum
+			end
+		end)
+	end
+
+	Runtime.lastTargetName = ""
+
+	if DRX.Notify then
+		DRX.Notify("🎯 Aimlock Kepala OFF")
+	end
 end
 
-DRX.ToggleHandlers.AimLock = function(state)
-    if state then return activate() else return deactivate() end
+-- ═══════════════════════════════════════════════════════
+-- REGISTER KE HUB
+-- ═══════════════════════════════════════════════════════
+if DRX.RegisterFeature then
+	DRX.RegisterFeature("AimLock", {
+		ToggleKey = "AimLock",
+		Activate = activate,
+		Deactivate = deactivate,
+	})
+else
+	DRX.StartAimLock = activate
+	DRX.StopAimLock = deactivate
 end
 
-local prevCleanup = DRX.CleanupBackend
-DRX.CleanupBackend = function(...)
-    if prevCleanup then pcall(prevCleanup, ...) end
-    deactivate()
+-- ═══════════════════════════════════════════════════════
+-- EXPOSE UNTUK FITUR LAIN
+-- ═══════════════════════════════════════════════════════
+DRX.AimlockActive = function()
+	return Runtime.on
 end
 
-DRX.AimlockActive = function() return Runtime.on end
-DRX.AimlockGetTarget = function() return Runtime.target end
+DRX.AimlockGetTarget = function()
+	if not Runtime.on then return nil end
+	return findNearestEnemy()
+end
 
-print("[DRX][aimlock] aimlock.lua loaded (SMOOTH NO-JITTER).")
+print("[DRX][aimlock] features/aimlock.lua loaded.")
