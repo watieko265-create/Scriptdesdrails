@@ -1,5 +1,5 @@
 --========================================================
--- features/dupe.lua | DRX HUB V5.7
+-- features/dupe.lua | DRX HUB V5.8
 -- Fitur: Bring Item ASLI (memindahkan barang yang ada di map)
 -- Dipanggil via DRX.SpawnItemSmart(nama, jumlah)
 --========================================================
@@ -11,10 +11,11 @@ if not DRX then
 end
 
 local CONFIG = {
-	DefaultCount = 5,
+	DefaultCount = 10,
+	SackSize     = 10,    -- isi kantong penuh
 	MaxCount     = 20,
 	MaxDistance  = 5000,  -- jarak barang terjauh yang diambil (stud)
-	SkipNearby   = 12,    -- barang sedekat ini dianggap sudah sampai
+	SkipNearby   = -1,    -- jangan lewati barang yang dekat karakter
 	DragDelay    = 0.3,   -- naikkan kalau barang sering tertinggal
 
 	-- Sisir seluruh map (Dead Rails memanjang di sumbu Z)
@@ -80,14 +81,6 @@ local function matches(obj, name)
 	return false
 end
 
--- Barang yang dilas ke kereta/benda lain tidak diambil
-local function isLoose(obj)
-	local part = obj:IsA("BasePart") and obj or obj:FindFirstChildWhichIsA("BasePart", true)
-	if not part then return false end
-	local root = part.AssemblyRootPart
-	return root == nil or root == obj or root:IsDescendantOf(obj)
-end
-
 -- Barang di dalam karakter/NPC/toko bukan barang lepas
 local function insideCreature(obj)
 	local parent = obj.Parent
@@ -115,7 +108,6 @@ local function findItems(name, origin)
 				and not obj:GetAttribute("DRXDupe")
 				and not obj:FindFirstChildWhichIsA("Humanoid", true)
 				and not insideCreature(obj)
-				and isLoose(obj)
 				-- di luar RuntimeItems, benda yang dipaku ke map dilewati
 				and (inFolder or not (obj:IsA("BasePart") and obj.Anchored))
 				and not seen[obj] then
@@ -209,80 +201,170 @@ local function hover(position, waitTime)
 	return true
 end
 
-local function isBuildingName(objName)
-	local low = string.lower(objName)
-	for _, key in ipairs(CONFIG.BuildingKeywords) do
-		if low:find(key, 1, true) then return true end
-	end
-	return false
-end
+local BUILDING_FOLDERS = { "TownBuildings", "Towns", "RandomBuildings", "TeslaLab" }
 
--- Bangunan yang sudah dimuat dan belum dikunjungi
+-- Ambil bangunan langsung dari folder game, bukan menebak dari nama
 local function findBuildings(visited)
 	local list = {}
-	for _, obj in ipairs(workspace:GetDescendants()) do
-		if obj:IsA("Model") and isBuildingName(obj.Name)
-			and not obj:FindFirstChildOfClass("Humanoid") then
-			local pos = DRX.GetObjPos(obj)
-			if pos then
-				-- kunci per petak 40 stud supaya bangunan yang sama tidak diulang
-				local key = math.floor(pos.X / 40) .. ":" .. math.floor(pos.Z / 40)
+	local function add(model, depth)
+		if not model:IsA("Model") and not model:IsA("Folder") then return end
+		if model:IsA("Model") then
+			local ok, cf, size = pcall(model.GetBoundingBox, model)
+			if ok and math.max(size.X, size.Z) >= 8 and math.max(size.X, size.Z) <= 120 then
+				local key = math.floor(cf.Position.X / 20) .. ":" .. math.floor(cf.Position.Z / 20)
 				if not visited[key] then
 					visited[key] = true
-					table.insert(list, pos)
+					table.insert(list, { cf = cf, size = size })
 				end
+				return
 			end
 		end
+		-- terlalu besar (satu kota) atau folder: pecah per isinya
+		if depth < 4 then
+			for _, child in ipairs(model:GetChildren()) do add(child, depth + 1) end
+		end
+	end
+	for _, name in ipairs(BUILDING_FOLDERS) do
+		local folder = workspace:FindFirstChild(name)
+		if folder then add(folder, 0) end
 	end
 	return list
 end
 
+-- Titik DI DALAM bangunan, setinggi lantai (bukan di atap)
+local function insidePoints(building)
+	local cf, size = building.cf, building.size
+	local y = -size.Y / 2 + 4
+	local points = { (cf * CFrame.new(0, y, 0)).Position }
+	if math.max(size.X, size.Z) > 30 then
+		table.insert(points, (cf * CFrame.new(size.X / 4, y, size.Z / 4)).Position)
+		table.insert(points, (cf * CFrame.new(-size.X / 4, y, -size.Z / 4)).Position)
+	end
+	return points
+end
+
+local function getSack()
+	local player = DRX.Player
+	local char, _, hum = DRX.GetChar()
+	if not char or not hum then return nil end
+	for _, place in ipairs({ char, player:FindFirstChild("Backpack") }) do
+		for _, tool in ipairs(place:GetChildren()) do
+			local low = string.lower(tool.Name)
+			if tool:IsA("Tool") and (low:find("sack", 1, true) or low:find("kantong", 1, true)) then
+				if tool.Parent ~= char then
+					hum:EquipTool(tool)
+					task.wait(0.3)
+				end
+				return tool
+			end
+		end
+	end
+	return nil
+end
+
+local function getRemote(name)
+	local folder = game:GetService("ReplicatedStorage"):FindFirstChild("Remotes")
+	return folder and folder:FindFirstChild(name)
+end
+
+-- Masukkan satu barang ke kantong. true kalau barangnya benar-benar hilang/pindah
+local function storeItem(obj)
+	local remote = getRemote("StoreItem")
+	local pos = DRX.GetObjPos(obj)
+	if not remote or not pos or not getSack() then return false end
+	if not DRX.SafeTeleport(pos, 0.4) then return false end
+
+	local parent = obj.Parent
+	remote:FireServer(obj)
+	task.wait(0.5)
+	if obj.Parent ~= parent then return true end
+	local now = DRX.GetObjPos(obj)
+	return now ~= nil and (now - pos).Magnitude > 50
+end
+
 local function run(name, label, count, home)
-	local moved, tried, visited = 0, {}, {}
+	local done, stored, failed, found = 0, 0, 0, 0
+	local tried, visited = {}, {}
+	local useSack = getSack() ~= nil and getRemote("StoreItem") ~= nil
 	seenNames, buildingCount = {}, 0
 
-	-- ambil semua yang terlihat dari titik ini
+	if not useSack then
+		DRX.Notify("Kantong tidak ketemu, barang dibawa satu per satu")
+	end
+
+	local function goalFor(index)
+		local col = index % 4
+		local row = math.floor(index / 4)
+		return home * CFrame.new((col - 1.5) * 2.5, 0, -5 - row * 2.5)
+	end
+
+	-- pulang lalu keluarkan isi kantong
+	local function unload()
+		if stored == 0 then return end
+		DRX.Notify("Pulang, menjatuhkan " .. stored .. " " .. label)
+		DRX.SafeTeleportCF(home, 2)
+		local remote = getRemote("DropItem")
+		if remote and getSack() then
+			for _ = 1, stored do
+				remote:FireServer()
+				task.wait(0.4)
+			end
+		else
+			DRX.Notify("Tidak bisa menjatuhkan otomatis, jatuhkan manual")
+		end
+		stored = 0
+	end
+
 	local function collect()
 		local _, hrp = DRX.GetChar()
 		if not hrp then return end
 		rememberItems()
 		for _, entry in ipairs((findItems(name, hrp.Position))) do
-			if moved >= count or cancel then return end
+			if done >= count or cancel then return end
 			local obj = entry.obj
 			local pos = obj.Parent and DRX.GetObjPos(obj)
-			-- barang yang sudah ada di dekat titik awal dilewati
-			if pos and not tried[obj] and (pos - home.Position).Magnitude > 12 then
+			if pos and not tried[obj] and (pos - home.Position).Magnitude > 20 then
 				tried[obj] = true
-				local col = moved % 4
-				local row = math.floor(moved / 4)
-				local goal = home * CFrame.new((col - 1.5) * 2.5, 0, -5 - row * 2.5)
-				local ok, result = pcall(moveItem, obj, goal)
-				if ok and result then
-					moved = moved + 1
-					DRX.Notify(string.format("📦 %s %d/%d", label, moved, count))
-				elseif not ok then
-					warn("[DRX][dupe] " .. tostring(result))
+				found = found + 1
+
+				local ok, result = false, false
+				if useSack then
+					ok, result = pcall(storeItem, obj)
+					if ok and result then stored = stored + 1 end
 				end
+				-- kantong gagal: pakai geser (sudah terbukti lewat tes)
+				if not result and obj.Parent then
+					ok, result = pcall(moveItem, obj, goalFor(done))
+				end
+
+				if ok and result then
+					done = done + 1
+					DRX.Notify(string.format("📦 %s %d/%d", label, done, count))
+				else
+					failed = failed + 1
+					if not ok then warn("[DRX][dupe] " .. tostring(result)) end
+				end
+				if stored >= CONFIG.SackSize then unload() end
 			end
 		end
 	end
 
-	-- turun dan masuk ke tiap bangunan yang terlihat, yang terdekat dulu
+	-- masuk ke tiap bangunan, yang terdekat dulu
 	local function checkBuildings()
 		local _, hrp = DRX.GetChar()
 		if not hrp then return end
 		local from = hrp.Position
 		local list = findBuildings(visited)
-		table.sort(list, function(a, b) return (a - from).Magnitude < (b - from).Magnitude end)
+		table.sort(list, function(a, b)
+			return (a.cf.Position - from).Magnitude < (b.cf.Position - from).Magnitude
+		end)
 
-		for _, pos in ipairs(list) do
-			if moved >= count or cancel then return end
-			local _, _, hum = DRX.GetChar()
-			if not hum or hum.Health <= 0 then return end
-
+		for _, building in ipairs(list) do
 			buildingCount = buildingCount + 1
-			if hover(pos + Vector3.new(0, 4, 0), CONFIG.BuildingWait) then
-				collect()
+			for _, point in ipairs(insidePoints(building)) do
+				local _, _, hum = DRX.GetChar()
+				if done >= count or cancel or not hum or hum.Health <= 0 then return end
+				if hover(point, CONFIG.BuildingWait) then collect() end
 			end
 		end
 	end
@@ -292,16 +374,16 @@ local function run(name, label, count, home)
 
 	local route = buildRoute(home.Position.Z)
 	for index, z in ipairs(route) do
-		if moved >= count or cancel then break end
+		if done >= count or cancel then break end
 		local _, _, hum = DRX.GetChar()
 		if not hum or hum.Health <= 0 then break end
 
 		if index % 5 == 1 then
-			DRX.Notify(string.format("🔎 Menyisir %d%% | %s %d/%d",
-				math.floor(index / #route * 100), label, moved, count))
+			DRX.Notify(string.format("🔎 %d%% | bangunan %d | %s %d/%d",
+				math.floor(index / #route * 100), buildingCount, label, done, count))
 		end
 		for _, x in ipairs(CONFIG.SideOffsets) do
-			if moved >= count or cancel then break end
+			if done >= count or cancel then break end
 			if hover(Vector3.new(x, home.Position.Y + CONFIG.SweepHeight, z)) then
 				collect()
 				checkBuildings()
@@ -309,7 +391,10 @@ local function run(name, label, count, home)
 		end
 	end
 
-	return moved
+	unload()
+	DRX.Notify(string.format("Ketemu %d, berhasil %d, gagal %d", found, done, failed))
+	task.wait(3)
+	return done
 end
 
 function DRX.SpawnItemSmart(displayName, count)
@@ -360,5 +445,5 @@ end
 
 DRX.SpawnPhysicalItem = DRX.SpawnItemSmart
 
-print("[DRX][dupe] features/dupe.lua V5.7 loaded.")
-task.delay(3, function() DRX.Notify("📦 Bring V5.7 siap") end)
+print("[DRX][dupe] features/dupe.lua V5.8 loaded.")
+task.delay(3, function() DRX.Notify("📦 Bring V5.8 siap") end)
