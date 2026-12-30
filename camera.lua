@@ -33,8 +33,8 @@ end
 -- KONFIGURASI & STATE KAMERA KETIGA
 -- ═══════════════════════════════════════════════════════
 local CONFIG = {
-	MinZoom  = 8,
-	MaxZoom  = 18,
+	MinZoom  = 6,
+	MaxZoom  = 22,
 	BindName = "DRX_CamLock",
 }
 
@@ -55,7 +55,9 @@ local function applyThirdPerson()
 
 	pcall(function()
 		Player.CameraMode = Enum.CameraMode.Classic
-		Player.CameraMinZoomDistance = CONFIG.MinZoom
+		if Player.CameraMinZoomDistance > CONFIG.MinZoom then
+			Player.CameraMinZoomDistance = CONFIG.MinZoom
+		end
 		if Player.CameraMaxZoomDistance < CONFIG.MaxZoom then
 			Player.CameraMaxZoomDistance = CONFIG.MaxZoom
 		end
@@ -74,18 +76,13 @@ local function applyThirdPerson()
 	end
 end
 
-local function forceThirdPerson()
+-- Menjaga mode & subject tanpa mengunci jarak zoom per-frame agar zoom mulus bebas getar
+local function keepThirdPersonSafe()
 	if not camLocked or not Player then return end
 
 	pcall(function()
 		if Player.CameraMode ~= Enum.CameraMode.Classic then
 			Player.CameraMode = Enum.CameraMode.Classic
-		end
-		if Player.CameraMinZoomDistance > CONFIG.MinZoom then
-			Player.CameraMinZoomDistance = CONFIG.MinZoom
-		end
-		if Player.CameraMaxZoomDistance < CONFIG.MaxZoom then
-			Player.CameraMaxZoomDistance = CONFIG.MaxZoom
 		end
 	end)
 
@@ -130,8 +127,8 @@ local function enableCamLock()
 	pcall(function() RunService:UnbindFromRenderStep(CONFIG.BindName) end)
 	RunService:BindToRenderStep(
 		CONFIG.BindName,
-		Enum.RenderPriority.Camera.Value + 20,
-		forceThirdPerson
+		Enum.RenderPriority.Camera.Value + 1,
+		keepThirdPersonSafe
 	)
 
 	if DRX.Notify then
