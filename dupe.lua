@@ -1,5 +1,5 @@
 --========================================================
--- features/dupe.lua | DRX HUB V5.6
+-- features/dupe.lua | DRX HUB V5.7
 -- Fitur: Bring Item ASLI (memindahkan barang yang ada di map)
 -- Dipanggil via DRX.SpawnItemSmart(nama, jumlah)
 --========================================================
@@ -36,44 +36,35 @@ local CONFIG = {
 local ItemKeys = {
 	["coal"]           = { "coal" },
 	["bandage"]        = { "bandage" },
-	["snake oil"]      = { "snake oil", "snakeoil", "snake_oil" },
+	["snake oil"]      = { "snake_oil" },
 	["revolver"]       = { "revolver" },
 	["shotgun"]        = { "shotgun" },
 	["rifle"]          = { "rifle" },
-	["revolver ammo"]  = { "revolver ammo", "revolverammo", "revolver_ammo" },
-	["shotgun shells"] = { "shotgun shell", "shotgunshell", "shotgun_shell" },
-	["rifle ammo"]     = { "rifle ammo", "rifleammo", "rifle_ammo" },
+	["revolver ammo"]  = { "ammo_light" },
+	["shotgun shells"] = { "ammo_shells" },
+	["rifle ammo"]     = { "ammo_medium" },
 	["molotov"]        = { "molotov" },
 	["dynamite"]       = { "dynamite" },
-	["gold bar"]       = { "gold bar", "goldbar", "gold_bar" },
+	["gold bar"]       = { "gold_bar" },
 }
 local GUNS = { ["revolver"] = true, ["shotgun"] = true, ["rifle"] = true }
 
 local busy = false
 local cancel = false
 
--- Cari remote geser di mana pun letaknya
-local function findDragRemotes()
-	if DRX.DragRemote then return true end
-	local names = {}
-	for _, obj in ipairs(game:GetService("ReplicatedStorage"):GetDescendants()) do
-		if obj:IsA("RemoteEvent") or obj:IsA("RemoteFunction") or obj:IsA("UnreliableRemoteEvent") then
-			table.insert(names, obj.ClassName .. " " .. obj:GetFullName())
-			local low = string.lower(obj.Name)
-			if obj:IsA("RemoteEvent") then
-				if low:find("startdrag", 1, true) then DRX.DragRemote = obj end
-				if low:find("stopdrag", 1, true) then DRX.DragStopRemote = obj end
-			end
-		end
+-- Perintah geser ada di modul game (sudah diuji lewat tes.lua)
+local Remotes
+local function loadRemotes()
+	if Remotes then return true end
+	local ok, result = pcall(function()
+		return require(game:GetService("ReplicatedStorage").Shared.Universe.Remotes)
+	end)
+	if ok and result and result.StartDrag and result.StopDrag then
+		Remotes = result
+		return true
 	end
-	if DRX.DragRemote then return true end
-
-	-- gagal: salin daftar remote supaya bisa dicek
-	local text = "DAFTAR REMOTE (" .. #names .. ")\n" .. table.concat(names, "\n")
-	print(text)
-	local copied = typeof(setclipboard) == "function" and pcall(setclipboard, text)
-	DRX.Notify(copied and "Daftar remote disalin, tempel ke chat"
-		or ("Remote geser tidak ada, cek console (F9)"))
+	warn("[DRX][dupe] Remotes gagal: " .. tostring(result))
+	DRX.Notify("⚠️ Perintah geser tidak bisa dimuat")
 	return false
 end
 
@@ -117,7 +108,9 @@ local function findItems(name, origin)
 		if (obj:IsA("Model") or obj:IsA("Tool")) or obj:IsA("BasePart") then
 			local parent = obj.Parent
 			local inFolder = folder and obj:IsDescendantOf(folder)
+			local templates = workspace:FindFirstChild("ObjectModels")
 			if matches(obj, name)
+				and not (templates and obj:IsDescendantOf(templates))
 				and not (parent and parent ~= workspace and parent ~= folder and matches(parent, name))
 				and not obj:GetAttribute("DRXDupe")
 				and not obj:FindFirstChildWhichIsA("Humanoid", true)
@@ -173,31 +166,27 @@ local function moveItem(obj, goal)
 	local pos = DRX.GetObjPos(obj)
 	if not pos or not DRX.SafeTeleport(pos) then return false end
 
-	DRX.DragRemote:FireServer(obj)
-	task.wait(CONFIG.DragDelay)
+	Remotes.StartDrag:FireServer(obj)
+	task.wait(CONFIG.DragDelay + 0.1)
 	if not obj.Parent then return false end
 
-	local function place()
+	-- karakter dan barang pulang bersamaan, ditahan sebentar
+	local _, hrp = DRX.GetChar()
+	if not hrp then return false end
+	hrp.Anchored = true
+	local t0 = os.clock()
+	while os.clock() - t0 < 1.2 and obj.Parent do
+		hrp.CFrame = goal * CFrame.new(0, 1, 5)
 		obj:PivotTo(goal)
-		for _, part in ipairs(obj:IsA("BasePart") and { obj } or obj:GetDescendants()) do
-			if part:IsA("BasePart") then
-				part.AssemblyLinearVelocity = Vector3.zero
-				part.AssemblyAngularVelocity = Vector3.zero
-			end
-		end
+		task.wait()
 	end
+	Remotes.StopDrag:FireServer()
+	hrp.Anchored = false
+	task.wait(0.5)
 
-	-- karakter dan barang pulang bersamaan
-	place()
-	DRX.SafeTeleportCF(goal * CFrame.new(0, 1, 5), 1.2)
-	place()
-	task.wait(CONFIG.DragDelay)
-
-	if DRX.DragStopRemote then DRX.DragStopRemote:FireServer() end
-	task.wait(CONFIG.DragDelay)
-
-	local now = obj.Parent and DRX.GetObjPos(obj)
-	return now ~= nil and now ~= false and (now - goal.Position).Magnitude < 15
+	if not obj.Parent then return false end
+	local now = DRX.GetObjPos(obj)
+	return now ~= nil and (now - goal.Position).Magnitude < 15
 end
 
 -- Urutan titik sisir: dari posisimu dulu, melebar ke depan dan belakang
@@ -262,7 +251,7 @@ local function run(name, label, count, home)
 			local obj = entry.obj
 			local pos = obj.Parent and DRX.GetObjPos(obj)
 			-- barang yang sudah ada di dekat titik awal dilewati
-			if pos and not tried[obj] and (pos - home.Position).Magnitude > 30 then
+			if pos and not tried[obj] and (pos - home.Position).Magnitude > 12 then
 				tried[obj] = true
 				local col = moved % 4
 				local row = math.floor(moved / 4)
@@ -340,7 +329,7 @@ function DRX.SpawnItemSmart(displayName, count)
 		DRX.Notify("Bond tidak didukung")
 		return 0, 0, 0
 	end
-	if not findDragRemotes() then
+	if not loadRemotes() then
 		return 0, 0, 0
 	end
 
@@ -371,5 +360,5 @@ end
 
 DRX.SpawnPhysicalItem = DRX.SpawnItemSmart
 
-print("[DRX][dupe] features/dupe.lua V5.6 loaded.")
-task.delay(3, function() DRX.Notify("📦 Bring V5.6 siap") end)
+print("[DRX][dupe] features/dupe.lua V5.7 loaded.")
+task.delay(3, function() DRX.Notify("📦 Bring V5.7 siap") end)
