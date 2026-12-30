@@ -1,9 +1,6 @@
 --========================================================
--- ui.lua | DRX HUB V5.0 | KUDA PETIR UI
--- Developer: Ralz
--- Toggle switch | Daftar item | Animasi | Mobile + PC
---
--- KABEL PUSAT (HUB) — menyambung ke file fitur eksternal via _G.DRX
+-- ui.lua | DRX HUB V5.0 | KUDA PETIR UI (5 FITUR)
+-- Fokus: CamLock, AimLock, SunShield, TrainSpeed, Bring Item
 --========================================================
 
 local Players = game:GetService("Players")
@@ -13,7 +10,6 @@ local TweenService = game:GetService("TweenService")
 local Player = Players.LocalPlayer
 local PlayerGui = Player:WaitForChild("PlayerGui")
 
--- 🔌 KABEL #1: hub global
 local DRX = _G.DRX or {}
 _G.DRX = DRX
 
@@ -40,11 +36,20 @@ local Themes = {
     Green = Palette(rgb(8,20,17), rgb(12,29,23), rgb(17,40,31), rgb(30,62,48), rgb(40,210,135), rgb(145,185,165), rgb(40,95,70))
 }
 
--- Daftar item untuk menu Bring Item (boleh ditambah)
+-- Daftar item Bring Item (dicocokkan di dupe.lua untuk ID/EN)
 local Items = {
-    {"🪨", "Coal"}, {"🩹", "Bandage"}, {"🧪", "Snake Oil"}, {"🔫", "Revolver"},
-    {"💥", "Shotgun"}, {"🎯", "Rifle"}, {"📦", "Revolver Ammo"}, {"📦", "Shotgun Shells"},
-    {"📦", "Rifle Ammo"}, {"🔥", "Molotov"}, {"🧨", "Dynamite"}, {"🥇", "Gold Bar"}
+    {"🪨", "Batu Bara"},
+    {"🩹", "Perban"},
+    {"🧪", "Minyak Ular"},
+    {"🔫", "Pistol Revolver"},
+    {"💥", "Shotgun"},
+    {"🎯", "Rifle"},
+    {"📦", "Revolver Ammo"},
+    {"📦", "Shotgun Shells"},
+    {"📦", "Rifle Ammo"},
+    {"🔥", "Molotov"},
+    {"🧨", "Dynamite"},
+    {"🥇", "Gold Bar"}
 }
 
 local Words = {
@@ -53,56 +58,43 @@ local Words = {
         InfoTitle = "Informasi DRX HUB", InfoDesc = "Informasi developer dan kompatibilitas.",
         Developer = "Developer", Since = "Dibuat Sejak", Game = "Game Tersedia", Version = "Versi",
         MainTitle = "Main Menu", MainDesc = "Geser tombol untuk menyalakan fitur.",
-        Farm = "Auto obligasi", FarmDesc = "Cowboy + Solo Nightmare + Kuda + Auto Hop.",
-        Win = "Auto Win", WinDesc = "Penyelesaian permainan otomatis.",
-        Coin = "Auto Infinite Coin", CoinDesc = "Dupe Item / Sell Item.",
-        Teleport = "Teleport Tujuan", TeleportDesc = "Auto teleport ke Bond / Bank / Boss / Finish.",
-        SunShield = "Sun Shield Vampir", SunShieldDesc = "Kebal sinar matahari class Vampir.",
-        TrainSpeed = "Kereta Cepat", TrainSpeedDesc = "Atur kecepatan kereta 200 km/jam.",
         CamLock = "Kamera Ketiga", CamLockDesc = "Tampilkan karakter dari belakang.",
-        AimLock = "Aimlock Kepala", AimLockDesc = "Kunci bidikan ke kepala musuh terdekat.",
+        AimLock = "Aimlock Kepala", AimLockDesc = "Kunci bidikan ke kepala musuh saat pegang senjata.",
+        SunShield = "Sun Shield Vampir", SunShieldDesc = "Kebal sinar matahari + Minyak Ular & Perban.",
+        TrainSpeed = "Kereta Cepat", TrainSpeedDesc = "Atur kecepatan kereta 200 km/jam.",
         BringTitle = "Bring Item", BringDesc = "Pilih item lalu tekan Bring.",
         Search = "Cari nama item...", NotFound = "Item tidak ditemukan.",
         SettingTitle = "Pengaturan", SettingDesc = "Ubah tampilan secara langsung.",
         Theme = "Warna Tema", Language = "Bahasa",
-        Demo = "", Loading = "Memuat..."
+        Loading = "Memuat..."
     },
     EN = {
         Information = "Information", MainMenu = "Main Menu", BringItem = "Bring Item", Setting = "Setting",
         InfoTitle = "DRX HUB Information", InfoDesc = "Developer and compatibility information.",
         Developer = "Developer", Since = "Created Since", Game = "Supported Game", Version = "Version",
         MainTitle = "Main Menu", MainDesc = "Slide a switch to turn a feature on.",
-        Farm = "Auto obligasi", FarmDesc = "Cowboy + Solo Nightmare + Horse + Auto Hop.",
-        Win = "Auto Win", WinDesc = "Automatic game completion.",
-        Coin = "Auto Infinite Coin", CoinDesc = "Dupe Item / Sell Item.",
-        Teleport = "Destination TP", TeleportDesc = "Auto teleport to Bond / Bank / Boss / Finish.",
-        SunShield = "Vampire Sun Shield", SunShieldDesc = "Immune to sunlight damage for Vampire.",
+        CamLock = "Third Person", CamLockDesc = "Third person camera view.",
+        AimLock = "Head Aimlock", AimLockDesc = "Lock aim to enemy head while holding a weapon.",
+        SunShield = "Vampire Sun Shield", SunShieldDesc = "Immune to sunlight + Snake Oil & Bandage.",
         TrainSpeed = "Fast Train", TrainSpeedDesc = "Set train speed to 200 km/h.",
-        CamLock = "Third Person", CamLockDesc = "Third person view.",
-        AimLock = "Head Aimlock", AimLockDesc = "Lock aim to nearest enemy head.",
         BringTitle = "Bring Item", BringDesc = "Pick an item and press Bring.",
         Search = "Search item name...", NotFound = "No item found.",
         SettingTitle = "Settings", SettingDesc = "Change the appearance instantly.",
         Theme = "Theme Color", Language = "Language",
-        Demo = "", Loading = "Loading..."
+        Loading = "Loading..."
     }
 }
 
 local Language, CurrentTheme, CurrentPage = "ID", "Electric Blue", "Information"
 local Theme = Themes[CurrentTheme]
 
--- 🔌 KABEL #2: state bersama (fitur bisa baca/tulis)
 local ToggleState = DRX.ToggleState or {
-    Farm = false, Win = false, Coin = false,
-    Teleport = false, SunShield = false, TrainSpeed = false, CamLock = false, AimLock = false
+    CamLock = false, AimLock = false, SunShield = false, TrainSpeed = false
 }
 DRX.ToggleState = ToggleState
 
 local function T(id) return Words[Language][id] or id end
 
---========================================================
--- HELPERS
---========================================================
 local function Make(className, properties, parent)
     local object = Instance.new(className)
     for property, value in pairs(properties) do object[property] = value end
@@ -117,7 +109,6 @@ local function Tween(object, time, goal, style, direction)
     return tween
 end
 
--- warna yang otomatis ikut ganti tema
 local Bindings = {}
 local function Bind(object, property, key)
     object[property] = Theme[key]
@@ -163,9 +154,6 @@ local function Button(parent, props, radius)
     return b
 end
 
---========================================================
--- SCREEN GUI
---========================================================
 local OldGui = PlayerGui:FindFirstChild("DRX_HUB_V4") or PlayerGui:FindFirstChild("DRX_HUB_V5")
 if OldGui then OldGui:Destroy() end
 
@@ -204,12 +192,8 @@ local function Notify(message)
         end
     end)
 end
--- 🔌 KABEL #3: Notify diekspor ke hub (dipakai fitur untuk lapor status)
 DRX.Notify = Notify
 
---========================================================
--- MAIN WINDOW
---========================================================
 local Main = Make("Frame", {
     AnchorPoint = Vector2.new(0.5, 0.5), Position = UDim2.fromScale(0.5, 0.5),
     Size = UDim2.fromScale(0.94, 0.84), BorderSizePixel = 0, ClipsDescendants = true,
@@ -220,7 +204,6 @@ Corner(Main, 18)
 local MainScale = Make("UIScale", {Scale = 0.7}, Main)
 Make("UISizeConstraint", {MaxSize = Vector2.new(780, 500)}, Main)
 
--- garis tepi bercahaya yang berputar
 local MainStroke = Stroke(Main, "Accent", 2)
 local Spin = Make("UIGradient", {
     Transparency = NumberSequence.new({
@@ -240,7 +223,6 @@ local Bolt = Label(Header, "⚡", 20, UDim2.new(0, 47, 0, 0), UDim2.new(0, 22, 1
 local HeaderTitle = Label(Header, "DRX HUB", 19, UDim2.new(0, 74, 0, 0),
     UDim2.new(1, -175, 1, 0), Enum.Font.GothamBlack)
 
--- kuda berlari (naik turun)
 TweenService:Create(Horse, TweenInfo.new(0.35, Enum.EasingStyle.Sine,
     Enum.EasingDirection.InOut, -1, true), {Position = UDim2.new(0, 12, 0, -5), Rotation = -8}):Play()
 
@@ -283,9 +265,6 @@ Make("UIPadding", {
     PaddingTop = UDim.new(0, 2), PaddingBottom = UDim.new(0, 12)
 }, PageScroll)
 
---========================================================
--- EFEK PETIR
---========================================================
 local function Lightning()
     if not Main.Visible then return end
     local flash = Make("Frame", {
@@ -293,8 +272,6 @@ local function Lightning()
         BackgroundTransparency = 0.82, BorderSizePixel = 0, ZIndex = 30
     }, Main)
     Tween(flash, 0.35, {BackgroundTransparency = 1})
-
-    -- sambaran zig-zag dari atas
     local x = math.random(30, 70) / 100
     local y = 0
     for i = 1, 7 do
@@ -308,14 +285,10 @@ local function Lightning()
         y = y + 29
     end
     task.delay(0.5, function() flash:Destroy() end)
-
     Bolt.TextSize = 32
     Tween(Bolt, 0.4, {TextSize = 20}, Enum.EasingStyle.Back)
 end
 
---========================================================
--- KARTU & TOGGLE
---========================================================
 local function Card(height, order)
     local c = Make("Frame", {
         Size = UDim2.new(1, 0, 0, height), BorderSizePixel = 0, LayoutOrder = order or 0
@@ -332,7 +305,6 @@ local function Heading(title, description)
     Label(f, description, 11, UDim2.new(0, 0, 0, 30), UDim2.new(1, 0, 0, 24), nil, "Muted")
 end
 
--- Toggle: ON = geser ke kanan dan menyala, OFF = ke kiri dan mati
 local function ToggleCard(key, order)
     local c = Card(78, order)
     local glow = Stroke(Make("Frame", {Size = UDim2.fromScale(1, 1), BackgroundTransparency = 1}, c), "Accent", 2)
@@ -372,26 +344,27 @@ local function ToggleCard(key, order)
         draw(0.28)
         if newState then Lightning() end
 
-        -- 🔌 KABEL #4: panggil komputer fitur lewat hub
         local ok = true
         if DRX.HandleToggle then
-            ok = DRX.HandleToggle(key, newState)
+            local res = DRX.HandleToggle(key, newState)
+            ok = (res ~= false)
+        elseif DRX.ToggleHandlers and DRX.ToggleHandlers[key] then
+            local okExec, res = pcall(DRX.ToggleHandlers[key], newState)
+            ok = okExec and (res ~= false)
+        else
+            ok = false
         end
-        if newState and ok == false then
+
+        if newState and not ok then
             ToggleState[key] = false
             draw(0.2)
         end
-
         Notify(T(key) .. (ToggleState[key] and " ON" or " OFF"))
     end)
 end
 
---========================================================
--- HALAMAN
---========================================================
 local NavButtons = {}
 local RenderPage, RefreshNavigation, ApplyTheme
-
 local Pages = {}
 
 function Pages.Information()
@@ -410,15 +383,10 @@ end
 
 function Pages.MainMenu()
     Heading(T("MainTitle"), T("MainDesc"))
-    ToggleCard("Farm", 1)
-    ToggleCard("Win", 2)
-    ToggleCard("Coin", 3)
-    -- fitur baru (kartu toggle sama gayanya, otomatis nyambung ke hub)
-    ToggleCard("Teleport", 4)
-    ToggleCard("SunShield", 5)
-    ToggleCard("TrainSpeed", 6)
-    ToggleCard("CamLock", 7)
-    ToggleCard("AimLock", 8)
+    ToggleCard("CamLock", 1)
+    ToggleCard("AimLock", 2)
+    ToggleCard("SunShield", 3)
+    ToggleCard("TrainSpeed", 4)
 end
 
 function Pages.BringItem()
@@ -446,12 +414,11 @@ function Pages.BringItem()
         Bind(bring, "BackgroundColor3", "Accent")
         bring.Activated:Connect(function()
             Lightning()
-            -- 🔌 KABEL #5: kirim item ke hub dupe
             if DRX.SpawnItemSmart then
-                local ok, err = pcall(DRX.SpawnItemSmart, item[2], 10)
+                local ok, err = pcall(DRX.SpawnItemSmart, item[2], 5)
                 if not ok then Notify("Bring " .. item[2] .. ": " .. tostring(err)) end
             else
-                Notify("Bring " .. item[2] .. " (modul belum dimuat)")
+                Notify("Modul dupe belum siap")
             end
         end)
         rows[c] = string.lower(item[2])
@@ -550,9 +517,6 @@ for i, key in ipairs({"Information", "MainMenu", "BringItem", "Setting"}) do
     end)
 end
 
---========================================================
--- LOGO MELAYANG (bisa digeser)
---========================================================
 local Logo = Make("TextButton", {
     Size = UDim2.fromOffset(136, 48), Position = UDim2.new(0.72, 0, 0.45, 0),
     Text = "🐎⚡ DRX HUB", TextSize = 15, Font = Enum.Font.GothamBlack,
@@ -575,7 +539,6 @@ end
 DRX.OpenMain = OpenMain
 
 local dragInput, dragStart, startPos, moved
-
 Logo.InputBegan:Connect(function(input)
     if input.UserInputType == Enum.UserInputType.MouseButton1
     or input.UserInputType == Enum.UserInputType.Touch then
@@ -589,7 +552,6 @@ table.insert(Connections, UIS.InputChanged:Connect(function(input)
     local isMouse = dragInput.UserInputType == Enum.UserInputType.MouseButton1
         and input.UserInputType == Enum.UserInputType.MouseMovement
     if not (isMouse or input == dragInput) then return end
-
     local delta = input.Position - dragStart
     if math.abs(delta.X) > 5 or math.abs(delta.Y) > 5 then moved = true end
     if moved then
@@ -618,21 +580,16 @@ Minimize.Activated:Connect(function()
 end)
 
 Close.Activated:Connect(function()
-    -- 🔌 KABEL #6: matikan semua fitur di hub sebelum tutup
     if DRX.CleanupBackend then pcall(DRX.CleanupBackend) end
     for _, c in ipairs(Connections) do c:Disconnect() end
     Gui:Destroy()
 end)
 
--- 🔌 KABEL #7: saat respawn, kabari fitur yang butuh re-apply
 table.insert(Connections, Player.CharacterAdded:Connect(function()
     task.wait(0.6)
     if DRX.OnCharacterAdded then pcall(DRX.OnCharacterAdded) end
 end))
 
---========================================================
--- RESPONSIVE
---========================================================
 local function UpdateResponsive()
     local camera = workspace.CurrentCamera
     if not camera then return end
@@ -647,9 +604,6 @@ if workspace.CurrentCamera then
         workspace.CurrentCamera:GetPropertyChangedSignal("ViewportSize"):Connect(UpdateResponsive))
 end
 
---========================================================
--- START (layar loading)
---========================================================
 UpdateResponsive()
 RefreshNavigation()
 RenderPage()
@@ -684,7 +638,6 @@ task.delay(1.8, function()
     OpenMain()
 end)
 
--- petir sesekali
 task.spawn(function()
     while Gui.Parent do
         task.wait(math.random(6, 10))
@@ -692,4 +645,4 @@ task.spawn(function()
     end
 end)
 
-print("DRX HUB V" .. CONFIG.Version .. " loaded successfully.")
+print("DRX HUB V" .. CONFIG.Version .. " (5 fitur) loaded.")
