@@ -36,11 +36,13 @@ local CONFIG = {
 	MinZoom  = 6,
 	MaxZoom  = 22,
 	BindName = "DRX_CamLock",
+	CheckInterval = 0.10,
 }
 
 local camLocked = false
 local savedMode, savedMin, savedMax
 local charAddedConn = nil
+local lastCheck = 0
 
 local function getHumanoid(char)
 	if not char then return nil end
@@ -78,22 +80,30 @@ local function applyThirdPerson()
 	end
 end
 
--- Menjaga subject & mode agar geser kanan/kiri dan atas/bawah tetap mulus tanpa getar
-local function keepThirdPersonSafe()
+local function keepThirdPersonSmooth()
 	if not camLocked or not Player then return end
+
+	local now = os.clock()
+	if (now - lastCheck) < CONFIG.CheckInterval then
+		return
+	end
+	lastCheck = now
 
 	local cam = workspace.CurrentCamera
 	local humanoid = getHumanoid(Player.Character)
-	if cam and humanoid then
-		pcall(function()
-			if cam.CameraType ~= Enum.CameraType.Custom and cam.CameraType == Enum.CameraType.Scriptable then
-				cam.CameraType = Enum.CameraType.Custom
-			end
-			if cam.CameraSubject ~= humanoid then
-				cam.CameraSubject = humanoid
-			end
-		end)
-	end
+	if not cam or not humanoid then return end
+
+	pcall(function()
+		if Player.CameraMode ~= Enum.CameraMode.Classic then
+			Player.CameraMode = Enum.CameraMode.Classic
+		end
+		if cam.CameraType == Enum.CameraType.Scriptable then
+			cam.CameraType = Enum.CameraType.Custom
+		end
+		if cam.CameraSubject ~= humanoid then
+			cam.CameraSubject = humanoid
+		end
+	end)
 end
 
 local function enableCamLock()
@@ -109,6 +119,7 @@ local function enableCamLock()
 
 	camLocked = true
 	DRX.ToggleState.CamLock = true
+	lastCheck = 0
 
 	applyThirdPerson()
 
@@ -124,7 +135,7 @@ local function enableCamLock()
 	RunService:BindToRenderStep(
 		CONFIG.BindName,
 		Enum.RenderPriority.Camera.Value + 1,
-		keepThirdPersonSafe
+		keepThirdPersonSmooth
 	)
 
 	if DRX.Notify then
@@ -209,4 +220,4 @@ DRX.CleanupBackend = function()
 	disableCamLock()
 end
 
-print("[DRX] Modul Kamera Ketiga (CamLock) dimuat.")[span_2](start_span)[span_2](end_span)[span_3](start_span)[span_3](end_span)
+print("[DRX] Modul Kamera Ketiga (CamLock) dimuat.")
