@@ -78,7 +78,7 @@ local function applyThirdPerson()
 	end
 end
 
--- Menjaga mode & subject tanpa mengunci jarak zoom per-frame agar zoom mulus bebas getar
+-- Menjaga subject & mode agar geser kanan/kiri dan atas/bawah tetap mulus tanpa getar
 local function keepThirdPersonSafe()
 	if not camLocked or not Player then return end
 
@@ -86,7 +86,7 @@ local function keepThirdPersonSafe()
 	local humanoid = getHumanoid(Player.Character)
 	if cam and humanoid then
 		pcall(function()
-			if cam.CameraType == Enum.CameraType.Scriptable then
+			if cam.CameraType ~= Enum.CameraType.Custom and cam.CameraType == Enum.CameraType.Scriptable then
 				cam.CameraType = Enum.CameraType.Custom
 			end
 			if cam.CameraSubject ~= humanoid then
@@ -209,4 +209,4 @@ DRX.CleanupBackend = function()
 	disableCamLock()
 end
 
-print("[DRX] Modul Kamera Ketiga (CamLock) dimuat.")
+print("[DRX] Modul Kamera Ketiga (CamLock) dimuat.")[span_2](start_span)[span_2](end_span)[span_3](start_span)[span_3](end_span)
