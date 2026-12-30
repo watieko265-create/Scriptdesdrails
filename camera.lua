@@ -1,5 +1,5 @@
 --========================================================
--- features/camera.lua | DRX HUB V5.2 | Fitur: Kamera Ketiga
+-- features/camera.lua | DRX HUB V5.3 | Fitur: Kamera Ketiga
 -- Connect ke hub via _G.DRX (HandleToggle + Notify)
 --========================================================
 
@@ -48,6 +48,19 @@ local yaw, pitch, distance = 0, 0, CONFIG.Distance
 local touches = {}   -- jari yang dipakai memutar kamera
 local conns = {}
 local lastPinch = 1
+local lastCF, overrides, reported = nil, 0, false
+local shown = {}     -- bagian badan yang kita munculkan
+local renderConn = nil
+
+local BODY = {}
+for _, name in ipairs({
+	"Head", "Torso", "UpperTorso", "LowerTorso",
+	"Left Arm", "Right Arm", "Left Leg", "Right Leg",
+	"LeftUpperArm", "LeftLowerArm", "LeftHand",
+	"RightUpperArm", "RightLowerArm", "RightHand",
+	"LeftUpperLeg", "LeftLowerLeg", "LeftFoot",
+	"RightUpperLeg", "RightLowerLeg", "RightFoot",
+}) do BODY[name] = true end
 
 local function rotate(dx, dy)
 	yaw = yaw - dx * CONFIG.Sensitivity
@@ -127,6 +140,17 @@ local function update()
 	local root = char and char:FindFirstChild("HumanoidRootPart")
 	if not cam or not root then return end
 
+	-- cek apakah ada script lain yang menimpa posisi kamera kita
+	if lastCF and ((cam.CFrame.Position - lastCF.Position).Magnitude > 0.05
+		or (cam.CFrame.LookVector - lastCF.LookVector).Magnitude > 0.002) then
+		overrides = overrides + 1
+		if overrides == 30 and not reported then
+			reported = true
+			warn("[DRX] Kamera ditimpa script lain")
+			if DRX.Notify then DRX.Notify("Kamera ditimpa script game") end
+		end
+	end
+
 	cam.CameraType = Enum.CameraType.Scriptable
 
 	local focus = root.Position + Vector3.new(0, 2.5, 0)
@@ -134,11 +158,16 @@ local function update()
 	local back = -rotation.LookVector
 	cam.CFrame = rotation + (focus + back * clipDistance(focus, back, char))
 	cam.Focus = CFrame.new(focus)
+	lastCF = cam.CFrame
 
 	-- tampilkan badan karakter (game first person biasanya menyembunyikannya)
 	for _, part in ipairs(char:GetDescendants()) do
 		if part:IsA("BasePart") then
 			part.LocalTransparencyModifier = 0
+			if BODY[part.Name] and part.Transparency >= 1 then
+				shown[part] = part.Transparency
+				part.Transparency = 0
+			end
 		end
 	end
 end
@@ -162,7 +191,16 @@ local function enableCamLock()
 	pcall(function() RunService:UnbindFromRenderStep(BIND_NAME) end)
 	RunService:BindToRenderStep(BIND_NAME, Enum.RenderPriority.Last.Value + 1, update)
 
-	if DRX.Notify then DRX.Notify("Kamera Ketiga ON") end
+	-- tulis sekali lagi di RenderStepped, kalau game menimpa di sana
+	lastCF, overrides, reported = nil, 0, false
+	if renderConn then renderConn:Disconnect() end
+	renderConn = RunService.RenderStepped:Connect(function()
+		local cam = workspace.CurrentCamera
+		if camLocked and cam and lastCF then cam.CFrame = lastCF end
+	end)
+
+	print("[DRX] Kamera Ketiga V5.3 aktif")
+	if DRX.Notify then DRX.Notify("Kamera Ketiga V5.3 ON") end
 	return true
 end
 
@@ -173,6 +211,14 @@ local function disableCamLock()
 
 	pcall(function() RunService:UnbindFromRenderStep(BIND_NAME) end)
 	disconnectInput()
+	if renderConn then
+		renderConn:Disconnect()
+		renderConn = nil
+	end
+	for part, value in pairs(shown) do
+		if part.Parent then part.Transparency = value end
+	end
+	shown = {}
 
 	if wasLocked then
 		pcall(function()
