@@ -1,5 +1,5 @@
 --========================================================
--- features/aimlock.lua | DRX HUB V5.5
+-- features/aimlock.lua | DRX HUB V5.6
 -- Fitur: Aimlock Senjata — titik merah di target depan + lock kepala halus anti-getar
 -- ToggleKey: "AimLock" (sesuai ui.lua)
 --========================================================
@@ -32,6 +32,17 @@ local CONFIG = {
 
 	RequireGunEquipped = true,
 
+	-- Prediksi gerak musuh
+	LeadEnabled = true,
+	LeadTime = 0.06,           -- dasar prediksi (detik); 0 kalau peluru malah lewat di depan
+	PingFactor = 1,            -- tambahan sesuai ping
+	MaxLeadTime = 0.25,
+
+	-- Musuh bersenjata didahulukan
+	GunnerFirst = true,
+	GunnerRange = 45,          -- jarak lock khusus penembak (samakan dengan MaxRange kalau tidak mau)
+	GunnerKeywords = { "outlaw", "cowboy", "bandit", "soldier", "turret" },
+
 	GunKeywords = {
 		"gun", "revolver", "pistol", "shotgun", "rifle", "sniper", "carbine",
 		"smg", "musket", "blaster", "launcher", "firearm",
@@ -45,7 +56,7 @@ local CONFIG = {
 	-- Hanya model yang namanya mengandung kata ini yang dibidik
 	EnemyKeywords = {
 		"zombie", "runner", "walker", "vampire", "werewolf", "wolf",
-		"outlaw", "tesla", "guard", "soldier", "scientist", "skeleton",
+		"outlaw", "tesla", "guard", "soldier", "scientist", "skeleton", "cowboy", "bandit",
 	},
 }
 
@@ -64,6 +75,7 @@ local Runtime = {
 	aimChar = nil,
 	aimVelocity = Vector3.zero,
 	aimError = Vector3.zero,
+	lead = Vector3.zero,
 	lookTouches = {},
 	panel = nil,
 	reported = {},      -- nama NPC yang tidak dikenali (dicetak sekali)
@@ -176,6 +188,25 @@ local function isVisible(camPos, aimPos, char)
 	return false
 end
 
+local function isGunner(char)
+	if not CONFIG.GunnerFirst then return false end
+	local low = string.lower(char.Name)
+	for _, kw in ipairs(CONFIG.GunnerKeywords) do
+		if low:find(kw, 1, true) then return true end
+	end
+	return false
+end
+
+local function rangeFor(char)
+	if isGunner(char) then return math.max(CONFIG.GunnerRange, CONFIG.MaxRange) end
+	return CONFIG.MaxRange
+end
+
+-- angka kecil = lebih diprioritaskan (penembak selalu menang)
+local function scoreOf(char, dist)
+	return isGunner(char) and dist - 1000 or dist
+end
+
 -- Jarak target kalau layak dibidik, nil kalau tidak
 local function checkTarget(char, hum, cam, myPos)
 	if not isValidTarget(char, hum) then return nil end
@@ -184,7 +215,7 @@ local function checkTarget(char, hum, cam, myPos)
 
 	local aimPos = head.Position + extra + Vector3.new(0, CONFIG.HeadVerticalOffset, 0)
 	local dist = (aimPos - myPos).Magnitude
-	if dist > CONFIG.MaxRange then return nil end
+	if dist > rangeFor(char) then return nil end
 
 	local camPos = cam.CFrame.Position
 	local toTarget = aimPos - camPos
@@ -208,7 +239,7 @@ local function findNearestHeadTarget()
 			Runtime.npcs[hum] = nil
 		else
 			local dist, head, aimPos = checkTarget(model, hum, cam, myHrp.Position)
-			if dist and (not best or dist < best.dist) then
+			if dist and (not best or scoreOf(model, dist) < scoreOf(best.char, best.dist)) then
 				best = { char = model, hum = hum, head = head, aimPos = aimPos, dist = dist, name = model.Name }
 			end
 		end
@@ -218,7 +249,7 @@ local function findNearestHeadTarget()
 	local old = Runtime.target
 	if old and best and old.char ~= best.char then
 		local dist, head, aimPos = checkTarget(old.char, old.hum, cam, myHrp.Position)
-		if dist and dist - best.dist < CONFIG.SwitchMargin then
+		if dist and scoreOf(old.char, dist) - scoreOf(best.char, best.dist) < CONFIG.SwitchMargin then
 			best = { char = old.char, hum = old.hum, head = head, aimPos = aimPos, dist = dist, name = old.name }
 		end
 	end
@@ -227,7 +258,7 @@ local function findNearestHeadTarget()
 	if best then
 		Runtime.lastSeen = os.clock()
 	elseif old and os.clock() - Runtime.lastSeen < 0.2 and old.head.Parent
-		and old.hum.Health > 0 and (old.head.Position - myHrp.Position).Magnitude <= CONFIG.MaxRange then
+		and old.hum.Health > 0 and (old.head.Position - myHrp.Position).Magnitude <= rangeFor(old.char) then
 		old.aimPos = old.head.Position + Vector3.new(0, CONFIG.HeadVerticalOffset, 0)
 		best = old
 	end
@@ -384,7 +415,7 @@ local function updatePanel(gui, target)
 		else
 			color, title, name = COLOR_SEARCH, "MENCARI TARGET", "Belum ada musuh dekat"
 		end
-		info = "V5.5"
+		info = "V5.6"
 	end
 
 	p.stroke.Color = color
@@ -422,7 +453,22 @@ end
 -- ═══════════════════════════════════════════════════════
 -- CORE AIMLOCK
 -- ═══════════════════════════════════════════════════════
+-- seberapa jauh di depan kepala yang harus dibidik
+local function leadOffset(target)
+	if not CONFIG.LeadEnabled then return Vector3.zero end
+	local root = target.char:FindFirstChild("HumanoidRootPart")
+	if not root then return Vector3.zero end
+	local v = root.AssemblyLinearVelocity
+	local flat = Vector3.new(v.X, 0, v.Z)      -- naik-turun diabaikan supaya tidak goyang
+	if flat.Magnitude < 2 then return Vector3.zero end
+	if flat.Magnitude > 60 then flat = flat.Unit * 60 end
+	local ok, ping = pcall(function() return LocalPlayer:GetNetworkPing() end)
+	local t = CONFIG.LeadTime + (ok and ping * CONFIG.PingFactor or 0)
+	return flat * math.min(t, CONFIG.MaxLeadTime)
+end
+
 local function resetAim()
+	Runtime.lead = Vector3.zero
 	Runtime.aimPoint = nil
 	Runtime.aimChar = nil
 	Runtime.aimVelocity = Vector3.zero
@@ -446,11 +492,15 @@ local function aimlockStep(dt)
 	end
 
 	local camPos = cam.CFrame.Position
+	if Runtime.aimChar ~= target.char then Runtime.lead = Vector3.zero end
+	-- prediksi dihaluskan supaya tidak bikin getar
+	Runtime.lead = Runtime.lead:Lerp(leadOffset(target), 1 - math.exp(-10 * dt))
+	local goalPoint = target.aimPos + Runtime.lead
 	if Runtime.aimChar ~= target.char then
 		-- selisih antara arah pandang sekarang dan kepala target
-		local from = camPos + cam.CFrame.LookVector * (target.aimPos - camPos).Magnitude
+		local from = camPos + cam.CFrame.LookVector * (goalPoint - camPos).Magnitude
 		if Runtime.aimPoint then from = Runtime.aimPoint end
-		Runtime.aimError = from - target.aimPos
+		Runtime.aimError = from - goalPoint
 		Runtime.aimVelocity = Vector3.zero
 		Runtime.aimChar = target.char
 	end
@@ -463,7 +513,7 @@ local function aimlockStep(dt)
 	local temp = (Runtime.aimVelocity + Runtime.aimError * omega) * dt
 	Runtime.aimVelocity = (Runtime.aimVelocity - temp * omega) * decay
 	Runtime.aimError = (Runtime.aimError + temp) * decay
-	Runtime.aimPoint = target.aimPos + Runtime.aimError
+	Runtime.aimPoint = goalPoint + Runtime.aimError
 
 	cam.CFrame = CFrame.lookAt(camPos, Runtime.aimPoint, Vector3.yAxis)
 end
@@ -507,7 +557,7 @@ local function activate()
 	RunService:BindToRenderStep(Runtime.renderBindName, Enum.RenderPriority.Last.Value, aimlockStep)
 	RunService:BindToRenderStep(Runtime.dotBindName, Enum.RenderPriority.Last.Value + 2, updateRedDot)
 
-	if DRX.Notify then DRX.Notify("🎯 Aimlock V5.5 ON") end
+	if DRX.Notify then DRX.Notify("🎯 Aimlock V5.6 ON") end
 	return true
 end
 
