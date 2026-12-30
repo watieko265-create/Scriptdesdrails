@@ -34,7 +34,7 @@ end
 local CONFIG = {
 	MinZoom       = 12,
 	MaxZoom       = 26,
-	CheckInterval = 0.5,
+	CheckInterval = 0.8,
 }
 
 local camLocked = false
@@ -54,15 +54,19 @@ local function applyThirdPerson()
 	local humanoid = getHumanoid(char)
 
 	pcall(function()
-		Player.CameraMode = Enum.CameraMode.Classic
-		Player.CameraMinZoomDistance = CONFIG.MinZoom
+		if Player.CameraMode ~= Enum.CameraMode.Classic then
+			Player.CameraMode = Enum.CameraMode.Classic
+		end
+		if Player.CameraMinZoomDistance < CONFIG.MinZoom then
+			Player.CameraMinZoomDistance = CONFIG.MinZoom
+		end
 		if Player.CameraMaxZoomDistance < CONFIG.MaxZoom then
 			Player.CameraMaxZoomDistance = CONFIG.MaxZoom
 		end
 
 		local cam = workspace.CurrentCamera
 		if cam then
-			if cam.CameraType ~= Enum.CameraType.Custom then
+			if cam.CameraType == Enum.CameraType.Scriptable then
 				cam.CameraType = Enum.CameraType.Custom
 			end
 			if humanoid and cam.CameraSubject ~= humanoid then
