@@ -1,5 +1,5 @@
 --========================================================
--- features/camera.lua | DRX HUB V5.4 | Fitur: Kamera Ketiga
+-- features/camera.lua | DRX HUB V5.5 | Fitur: Kamera Ketiga
 -- Connect ke hub via _G.DRX (HandleToggle + Notify)
 --========================================================
 
@@ -44,6 +44,7 @@ local BIND_OFFSET  = "DRX_CamOffset"
 
 local camLocked = false
 local realCF, offsetCF
+local currentDistance = CONFIG.Distance
 
 local function restore()
 	local cam = workspace.CurrentCamera
@@ -71,12 +72,15 @@ local function clipDistance(origin, direction)
 	return CONFIG.Distance
 end
 
-local function offset()
+local function offset(dt)
 	local cam = workspace.CurrentCamera
 	if not cam then return end
 	realCF = cam.CFrame
-	local distance = clipDistance(realCF.Position, -realCF.LookVector)
-	cam.CFrame = realCF * CFrame.new(0, 0, distance)
+	local goal = clipDistance(realCF.Position, -realCF.LookVector)
+	-- jarak diubah bertahap supaya tidak loncat saat bidik ke atas (kamera kena lantai)
+	local speed = goal < currentDistance and 18 or 6
+	currentDistance = currentDistance + (goal - currentDistance) * (1 - math.exp(-speed * dt))
+	cam.CFrame = realCF * CFrame.new(0, 0, currentDistance)
 	offsetCF = cam.CFrame
 end
 
@@ -95,8 +99,8 @@ local function enableCamLock()
 	RunService:BindToRenderStep(BIND_RESTORE, Enum.RenderPriority.First.Value, restore)
 	RunService:BindToRenderStep(BIND_OFFSET, Enum.RenderPriority.Last.Value + 1, offset)
 
-	print("[DRX] Kamera Ketiga V5.4 aktif")
-	if DRX.Notify then DRX.Notify("Kamera Ketiga V5.4 ON") end
+	print("[DRX] Kamera Ketiga V5.5 aktif")
+	if DRX.Notify then DRX.Notify("Kamera Ketiga V5.5 ON") end
 	return true
 end
 
