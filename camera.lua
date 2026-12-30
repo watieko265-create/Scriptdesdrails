@@ -1,9 +1,10 @@
 --========================================================
--- features/camera.lua | DRX HUB V5.0 | Fitur: Kamera Ketiga
+-- features/camera.lua | DRX HUB V5.1 | Fitur: Kamera Ketiga
 -- Connect ke hub via _G.DRX (HandleToggle + Notify)
 --========================================================
 
-local Players = game:GetService("Players")
+local Players    = game:GetService("Players")
+local RunService = game:GetService("RunService")
 
 local DRX = _G.DRX or {}
 _G.DRX = DRX
@@ -29,84 +30,51 @@ if not DRX.HandleToggle then
 end
 
 -- ═══════════════════════════════════════════════════════
--- KONFIGURASI & STATE KAMERA KETIGA
+-- KONFIGURASI & STATE
 -- ═══════════════════════════════════════════════════════
 local CONFIG = {
-	MinZoom       = 12,
-	MaxZoom       = 26,
-	CheckInterval = 0.8,
+	MinZoom = 12,
+	MaxZoom = 26,
 }
+
+local BIND_NAME = "DRX_CamLock"
 
 local camLocked = false
 local savedMode, savedMin, savedMax
-local charAddedConn = nil
-local monitorTask = nil
 
-local function getHumanoid(char)
-	if not char then return nil end
-	return char:FindFirstChildOfClass("Humanoid")
+local function getHumanoid()
+	local char = Player and Player.Character
+	return char and char:FindFirstChildOfClass("Humanoid")
 end
 
-local function applyThirdPerson()
-	if not Player then return end
+-- Dipanggil tiap frame, SEBELUM kamera bawaan Roblox dihitung.
+-- Cuma mengubah nilai kalau memang beda, jadi tidak bikin getar.
+local function enforce()
+	if not camLocked then return end
 
-	local char = Player.Character
-	local humanoid = getHumanoid(char)
-
-	pcall(function()
-		if Player.CameraMode ~= Enum.CameraMode.Classic then
-			Player.CameraMode = Enum.CameraMode.Classic
-		end
-		if Player.CameraMinZoomDistance < CONFIG.MinZoom then
-			Player.CameraMinZoomDistance = CONFIG.MinZoom
-		end
-		if Player.CameraMaxZoomDistance < CONFIG.MaxZoom then
-			Player.CameraMaxZoomDistance = CONFIG.MaxZoom
-		end
-
-		local cam = workspace.CurrentCamera
-		if cam then
-			if cam.CameraType == Enum.CameraType.Scriptable then
-				cam.CameraType = Enum.CameraType.Custom
-			end
-			if humanoid and cam.CameraSubject ~= humanoid then
-				cam.CameraSubject = humanoid
-			end
-		end
-	end)
-end
-
-local function startMonitor()
-	if monitorTask then
-		task.cancel(monitorTask)
-		monitorTask = nil
+	if Player.CameraMode ~= Enum.CameraMode.Classic then
+		Player.CameraMode = Enum.CameraMode.Classic
+	end
+	-- Max harus diset dulu, baru Min
+	if Player.CameraMaxZoomDistance < CONFIG.MaxZoom then
+		Player.CameraMaxZoomDistance = CONFIG.MaxZoom
+	end
+	if Player.CameraMinZoomDistance < CONFIG.MinZoom then
+		Player.CameraMinZoomDistance = CONFIG.MinZoom
 	end
 
-	monitorTask = task.spawn(function()
-		while camLocked do
-			task.wait(CONFIG.CheckInterval)
-			if not camLocked then break end
+	local cam = workspace.CurrentCamera
+	if not cam then return end
 
-			local cam = workspace.CurrentCamera
-			local humanoid = Player and getHumanoid(Player.Character)
-			if cam and humanoid then
-				pcall(function()
-					if cam.CameraType == Enum.CameraType.Scriptable then
-						cam.CameraType = Enum.CameraType.Custom
-					end
-					if cam.CameraSubject ~= humanoid then
-						cam.CameraSubject = humanoid
-					end
-				end)
-			end
-		end
-	end)
-end
+	if cam.CameraType ~= Enum.CameraType.Custom then
+		cam.CameraType = Enum.CameraType.Custom
+	end
 
-local function stopMonitor()
-	if monitorTask then
-		pcall(function() task.cancel(monitorTask) end)
-		monitorTask = nil
+	local humanoid = getHumanoid()
+	local subject = cam.CameraSubject
+	-- Kursi kendaraan dll. dibiarkan supaya tidak rebutan
+	if humanoid and subject ~= humanoid and (not subject or subject:IsA("Humanoid")) then
+		cam.CameraSubject = humanoid
 	end
 end
 
@@ -114,65 +82,43 @@ local function enableCamLock()
 	if not Player then return false end
 
 	if not camLocked then
-		pcall(function()
-			savedMode = Player.CameraMode
-			savedMin  = Player.CameraMinZoomDistance
-			savedMax  = Player.CameraMaxZoomDistance
-		end)
+		savedMode = Player.CameraMode
+		savedMin  = Player.CameraMinZoomDistance
+		savedMax  = Player.CameraMaxZoomDistance
 	end
 
 	camLocked = true
 	DRX.ToggleState.CamLock = true
 
-	applyThirdPerson()
-	startMonitor()
+	pcall(function() RunService:UnbindFromRenderStep(BIND_NAME) end)
+	RunService:BindToRenderStep(BIND_NAME, Enum.RenderPriority.Camera.Value - 1, enforce)
 
-	if not charAddedConn then
-		charAddedConn = Player.CharacterAdded:Connect(function()
-			if not camLocked then return end
-			task.wait(0.35)
-			applyThirdPerson()
-		end)
-	end
-
-	if DRX.Notify then
-		DRX.Notify("Kamera Ketiga ON")
-	end
+	if DRX.Notify then DRX.Notify("Kamera Ketiga ON") end
 	return true
 end
 
 local function disableCamLock()
+	local wasLocked = camLocked
 	camLocked = false
 	DRX.ToggleState.CamLock = false
 
-	stopMonitor()
+	pcall(function() RunService:UnbindFromRenderStep(BIND_NAME) end)
 
-	if charAddedConn then
-		charAddedConn:Disconnect()
-		charAddedConn = nil
-	end
+	if wasLocked then
+		pcall(function()
+			Player.CameraMinZoomDistance = 0.5
+			Player.CameraMaxZoomDistance = savedMax
+			Player.CameraMinZoomDistance = savedMin
+			Player.CameraMode = savedMode
 
-	pcall(function()
-		if Player then
-			if savedMode then Player.CameraMode = savedMode end
-			if savedMin  then Player.CameraMinZoomDistance = savedMin end
-			if savedMax  then Player.CameraMaxZoomDistance = savedMax end
-		end
-
-		local cam = workspace.CurrentCamera
-		local humanoid = Player and getHumanoid(Player.Character)
-		if cam then
-			if cam.CameraType == Enum.CameraType.Scriptable then
-				cam.CameraType = Enum.CameraType.Custom
-			end
-			if humanoid then
+			local cam = workspace.CurrentCamera
+			local humanoid = getHumanoid()
+			if cam and humanoid then
 				cam.CameraSubject = humanoid
 			end
-		end
-	end)
+		end)
 
-	if DRX.Notify then
-		DRX.Notify("Kamera Ketiga OFF")
+		if DRX.Notify then DRX.Notify("Kamera Ketiga OFF") end
 	end
 	return true
 end
@@ -195,19 +141,10 @@ end
 
 task.defer(function()
 	task.wait(0.5)
-	if DRX.ToggleState and DRX.ToggleState.CamLock and not camLocked then
+	if DRX.ToggleState.CamLock and not camLocked then
 		enableCamLock()
 	end
 end)
-
-local prevOnChar = DRX.OnCharacterAdded
-DRX.OnCharacterAdded = function()
-	if prevOnChar then pcall(prevOnChar) end
-	if camLocked then
-		task.wait(0.35)
-		applyThirdPerson()
-	end
-end
 
 local prevCleanup = DRX.CleanupBackend
 DRX.CleanupBackend = function()
