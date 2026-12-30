@@ -20,13 +20,13 @@ local LocalPlayer = DRX.Player or Players.LocalPlayer
 -- KONFIGURASI
 -- ═══════════════════════════════════════════════════════
 local CONFIG = {
-	MaxRange = 160,                 -- jarak maksimum target di depan (stud)
-	MaxFovDegrees = 38,             -- batas sudut di depan arah pandang agar tidak meloncat ke arah jauh
-	PreferFrontConeDegrees = 20,    -- prioritas kuat untuk musuh yang benar-benar ada di depan layar
-	Smoothness = 0.89,              -- 0.85 - 0.94: halus & minim getar
-	MaxTurnSpeedDegPerSec = 170,    -- kecepatan putar maksimum per detik saat menyesuaikan ke kepala
-	HeadVerticalOffset = 0.15,      -- penyesuaian vertikal halus ke area kepala (stud)
-	DeadzoneDegrees = 0.35,         -- ambang sudut kecil agar tidak bergetar saat sudah pas di kepala
+	MaxRange = 175,                 -- jarak maksimum target di depan (stud)
+	MaxFovDegrees = 45,             -- batas sudut di depan arah pandang agar musuh di depan langsung terdeteksi
+	PreferFrontConeDegrees = 24,    -- prioritas kuat untuk musuh yang benar-benar ada di depan layar
+	Smoothness = 0.86,              -- 0.82 - 0.92: mengarah halus tanpa getar
+	MaxTurnSpeedDegPerSec = 220,    -- kecepatan putar maksimum per detik saat menyesuaikan ke kepala
+	HeadVerticalOffset = 0.18,      -- penyesuaian vertikal halus ke area kepala (stud)
+	DeadzoneDegrees = 0.25,         -- ambang sudut kecil agar titik lock tetap stabil di kepala
 
 	RequireGunEquipped = true,      -- aktif saat memegang senjata tembakan
 	TrackTargetOnScreen = true,     -- titik merah mengikuti posisi kepala target yang terkunci
@@ -52,7 +52,7 @@ local CONFIG = {
 	FriendlyNpcKeywords = {
 		"banker", "shop", "merchant", "vendor", "villager", "civilian", "npc_friend", "friendly",
 	},
-	NpcScanInterval = 0.4,
+	NpcScanInterval = 0.35,
 	MaxScanNodes = 3500,
 }
 
@@ -70,7 +70,7 @@ local Runtime = {
 	charAddedConn = nil,
 	inputConn = nil,
 	lastManualLookTime = 0,
-	manualLookHoldSec = 0.12,       -- jeda singkat saat layar digeser manual
+	manualLookHoldSec = 0.08,       -- jeda sangat singkat saat layar digeser manual agar tetap terus menyesuaikan
 }
 
 -- ═══════════════════════════════════════════════════════
@@ -245,14 +245,14 @@ local function findNearestHeadTarget()
 		if not onScreen or screenPos.Z <= 0 then return end
 
 		local centerDist = (Vector2.new(screenPos.X, screenPos.Y) - screenCenter).Magnitude
-		local frontPenalty = (angleDeg > CONFIG.PreferFrontConeDegrees) and 450 or 0
+		local frontPenalty = (angleDeg > CONFIG.PreferFrontConeDegrees) and 300 or 0
 
 		local metric
 		if CONFIG.TargetPriority == "distance" then
-			metric = dist + (angleDeg * 1.4) + frontPenalty
+			metric = dist + (angleDeg * 1.2) + frontPenalty
 		else
 			-- Prioritaskan target di depan tengah layar & dekat
-			metric = centerDist + (dist * 0.85) + frontPenalty
+			metric = centerDist + (dist * 0.75) + frontPenalty
 		end
 
 		if metric < bestMetric then
@@ -355,11 +355,11 @@ local function updateRedDot(target)
 			local curPos = Runtime.crosshairDot.Position
 			local targetX = target.screenPos.X
 			local targetY = target.screenPos.Y
-			-- Gerakkan titik merah dengan halus agar tidak loncat-loncat
-			local px = curPos.X.Scale * (workspace.CurrentCamera and workspace.CurrentCamera.ViewportSize.X or 0) + curPos.X.Offset
-			local py = curPos.Y.Scale * (workspace.CurrentCamera and workspace.CurrentCamera.ViewportSize.Y or 0) + curPos.Y.Offset
-			local nextX = px + (targetX - px) * 0.45
-			local nextY = py + (targetY - py) * 0.45
+			local vp = workspace.CurrentCamera and workspace.CurrentCamera.ViewportSize or Vector2.zero
+			local px = curPos.X.Scale * vp.X + curPos.X.Offset
+			local py = curPos.Y.Scale * vp.Y + curPos.Y.Offset
+			local nextX = px + (targetX - px) * 0.55
+			local nextY = py + (targetY - py) * 0.55
 			Runtime.crosshairDot.Position = UDim2.fromOffset(nextX, nextY)
 			return
 		end
@@ -412,7 +412,7 @@ local function aimlockStep(dt)
 
 	Runtime.lastTargetName = target.name
 
-	-- Beri ruang singkat saat layar digeser manual
+	-- Beri jeda sangat singkat saat geser besar agar arah tetap terus menyesuaikan ke kepala
 	if (os.clock() - Runtime.lastManualLookTime) < Runtime.manualLookHoldSec then
 		return
 	end
@@ -439,8 +439,8 @@ local function aimlockStep(dt)
 	end
 
 	local maxAngleStep = math.rad(CONFIG.MaxTurnSpeedDegPerSec) * safeDt
-	local smoothFactor = math.clamp(1 - CONFIG.Smoothness, 0.02, 0.5)
-	local alpha = math.clamp(smoothFactor * (safeDt * 15), 0.015, 0.22)
+	local smoothFactor = math.clamp(1 - CONFIG.Smoothness, 0.03, 0.55)
+	local alpha = math.clamp(smoothFactor * (safeDt * 18), 0.02, 0.28)
 	local stepT = math.min(alpha, maxAngleStep / math.max(angleBetween, 0.0001))
 
 	local blendedLook = currentLook:Lerp(desiredLook, math.clamp(stepT, 0, 1))
@@ -464,7 +464,7 @@ local function activate()
 			if not Runtime.on then return end
 			if input.UserInputType == Enum.UserInputType.Touch
 				or input.UserInputType == Enum.UserInputType.MouseMovement then
-				if math.abs(input.Delta.X) > 1.2 or math.abs(input.Delta.Y) > 1.2 then
+				if math.abs(input.Delta.X) > 2.5 or math.abs(input.Delta.Y) > 2.5 then
 					Runtime.lastManualLookTime = os.clock()
 				end
 			end
