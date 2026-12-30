@@ -1,5 +1,5 @@
 --========================================================
--- features/dupe.lua | DRX HUB V5.2
+-- features/dupe.lua | DRX HUB V5.3
 -- Fitur: Bring Item ASLI (memindahkan barang yang ada di map)
 -- Dipanggil via DRX.SpawnItemSmart(nama, jumlah)
 --========================================================
@@ -9,8 +9,6 @@ if not DRX then
 	warn("[DRX][dupe] core.lua belum di-load.")
 	return
 end
-if DRX._DUPE_LOADED then return end
-DRX._DUPE_LOADED = true
 
 local CONFIG = {
 	DefaultCount = 5,
@@ -196,4 +194,5 @@ end
 
 DRX.SpawnPhysicalItem = DRX.SpawnItemSmart
 
-print("[DRX][dupe] features/dupe.lua V5.2 loaded.")
+print("[DRX][dupe] features/dupe.lua V5.3 loaded.")
+task.delay(3, function() DRX.Notify("📦 Bring V5.3 siap") end)
