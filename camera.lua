@@ -33,9 +33,9 @@ end
 -- KONFIGURASI & STATE KAMERA KETIGA
 -- ═══════════════════════════════════════════════════════
 local CONFIG = {
-	MinZoom  = 6,
+	MinZoom  = 8,
 	MaxZoom  = 20,
-	BindName = "DRX_CamLock_Guard",
+	BindName = "DRX_CamLock_ThirdPerson",
 }
 
 local camLocked = false
@@ -48,16 +48,14 @@ local function getHumanoid(char)
 	return char:FindFirstChildOfClass("Humanoid")
 end
 
-local function setThirdPersonView()
+local function applyThirdPersonOnce()
 	if not Player or isApplying then return end
 	isApplying = true
 
 	local ok, err = pcall(function()
 		Player.CameraMode = Enum.CameraMode.Classic
 		Player.CameraMinZoomDistance = CONFIG.MinZoom
-		if Player.CameraMaxZoomDistance < CONFIG.MaxZoom then
-			Player.CameraMaxZoomDistance = CONFIG.MaxZoom
-		end
+		Player.CameraMaxZoomDistance = math.max(CONFIG.MaxZoom, CONFIG.MinZoom + 6)
 
 		local cam = workspace.CurrentCamera
 		local humanoid = getHumanoid(Player.Character)
@@ -77,19 +75,20 @@ local function setThirdPersonView()
 	end
 end
 
-local function guardCameraState()
+-- Hanya memulihkan jika CameraType keluar dari Custom atau CameraSubject lepas
+local function stabilizeThirdPerson()
 	if not camLocked or not Player or isApplying then return end
 
 	local cam = workspace.CurrentCamera
 	local humanoid = getHumanoid(Player.Character)
 	if not cam or not humanoid then return end
 
-	-- Hanya perbaiki jika kamera benar-benar keluar dari Custom atau kehilangan Subject
 	if cam.CameraType ~= Enum.CameraType.Custom then
 		pcall(function()
 			cam.CameraType = Enum.CameraType.Custom
 		end)
 	end
+
 	if cam.CameraSubject ~= humanoid then
 		pcall(function()
 			cam.CameraSubject = humanoid
@@ -111,21 +110,21 @@ local function enableCamLock()
 	camLocked = true
 	DRX.ToggleState.CamLock = true
 
-	setThirdPersonView()
+	applyThirdPersonOnce()
 
 	if not charAddedConn then
 		charAddedConn = Player.CharacterAdded:Connect(function()
 			if not camLocked then return end
 			task.wait(0.3)
-			setThirdPersonView()
+			applyThirdPersonOnce()
 		end)
 	end
 
 	pcall(function() RunService:UnbindFromRenderStep(CONFIG.BindName) end)
 	RunService:BindToRenderStep(
 		CONFIG.BindName,
-		Enum.RenderPriority.Camera.Value - 1,
-		guardCameraState
+		Enum.RenderPriority.Camera.Value + 1,
+		stabilizeThirdPerson
 	)
 
 	if DRX.Notify then
@@ -198,7 +197,7 @@ DRX.OnCharacterAdded = function()
 	if prevOnChar then pcall(prevOnChar) end
 	if camLocked then
 		task.wait(0.3)
-		setThirdPersonView()
+		applyThirdPersonOnce()
 	end
 end
 
