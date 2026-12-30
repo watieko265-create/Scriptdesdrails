@@ -1,6 +1,6 @@
 --========================================================
 -- features/aimlock.lua | DRX HUB V5.0
--- Fitur: Aimlock Senjata — titik merah di target depan + penyesuaian halus ke kepala
+-- Fitur: Aimlock Senjata — titik merah di target depan + lock kepala halus anti-getar
 -- ToggleKey: "AimLock" (sesuai ui.lua)
 --========================================================
 
@@ -20,15 +20,22 @@ local LocalPlayer = DRX.Player or Players.LocalPlayer
 -- KONFIGURASI
 -- ═══════════════════════════════════════════════════════
 local CONFIG = {
-	MaxRange = 205,                 -- jarak maksimum target di depan (stud)
+	MaxRange = 205,                 -- jarak maksimum deteksi target (stud)
+	CloseRange = 35,                -- arahkan bidikan ke kepala saat jarak target <= batas ini (stud)
 	MaxFovDegrees = 65,             -- batas sudut pencarian target di depan layar
 	UnlockFovDegrees = 96,          -- batas sudut lebih longgar untuk target yang sedang terkunci
-	PreferFrontConeDegrees = 34,    -- prioritas kuat untuk musuh yang ada di depan layar
-	TargetStickTime = 0.25,         -- toleransi waktu (detik) mempertahankan target yang baru saja terkunci
-	Smoothness = 0.91,              -- 0.88 - 0.95: sangat halus & minim getar saat layar digeser/diputar
-	MaxTurnSpeedDegPerSec = 155,    -- batas kecepatan putar agar transisi mulus tanpa getar
+	PreferFrontConeDegrees = 34,    -- prioritas kuat untuk target di depan layar
+	TargetStickTime = 0.25,         -- toleransi waktu (detik) mempertahankan target terkunci
+
+	-- Pengaturan halus & anti-getar
+	Smoothness = 0.88,              -- kehalusan dasar (0.85 - 0.94)
+	CloseSmoothness = 0.78,         -- lebih cepat menyesuaikan saat target dekat, tetap halus
+	FarSmoothness = 0.92,           -- lebih tenang saat target jauh
+	MaxTurnSpeedDegPerSec = 200,    -- kecepatan putar standar (deg/detik)
+	CloseMaxTurnDegPerSec = 330,    -- lebih sigap saat target dekat tanpa patah-patah
+	FarMaxTurnDegPerSec = 120,      -- lebih lambat/halus saat target jauh
 	HeadVerticalOffset = 0.16,      -- penyesuaian vertikal halus ke area kepala (stud)
-	DeadzoneDegrees = 0.45,         -- ambang sudut agar titik lock stabil di kepala tanpa bergetar
+	DeadzoneDegrees = 0.35,         -- ambang sudut agar titik lock stabil tanpa getar
 
 	RequireGunEquipped = true,      -- aktif saat memegang senjata tembakan
 	TrackTargetOnScreen = true,     -- titik merah mengikuti posisi kepala target yang terkunci
@@ -45,7 +52,7 @@ local CONFIG = {
 	CrosshairIdleColor = Color3.fromRGB(190, 60, 60),
 	CrosshairOutline = Color3.fromRGB(255, 255, 255),
 
-	-- "screen-center" (paling cocok untuk bidik lawan di depan) atau "distance"
+	-- "screen-center" atau "distance"
 	TargetPriority = "screen-center",
 	IgnoreTeam = true,
 	IgnoreDead = true,
@@ -74,7 +81,7 @@ local Runtime = {
 	charAddedConn = nil,
 	inputConn = nil,
 	lastManualLookTime = 0,
-	manualLookHoldSec = 0.16,       -- jeda cukup saat layar digeser/diputar agar tidak saling tarik
+	manualLookHoldSec = 0.08,
 	smoothedLook = nil,
 }
 
@@ -383,8 +390,8 @@ local function updateRedDot(target)
 			local vp = workspace.CurrentCamera and workspace.CurrentCamera.ViewportSize or Vector2.zero
 			local px = curPos.X.Scale * vp.X + curPos.X.Offset
 			local py = curPos.Y.Scale * vp.Y + curPos.Y.Offset
-			local nextX = px + (targetX - px) * 0.45
-			local nextY = py + (targetY - py) * 0.45
+			local nextX = px + (targetX - px) * 0.55
+			local nextY = py + (targetY - py) * 0.55
 			Runtime.crosshairDot.Position = UDim2.fromOffset(nextX, nextY)
 			return
 		end
@@ -410,6 +417,13 @@ local function buildLevelLookCFrame(camPos, targetPos)
 	local pitch = math.clamp(math.atan2(dy, math.max(0.001, horizDist)), math.rad(-80), math.rad(80))
 
 	return CFrame.new(camPos) * yawCF * CFrame.Angles(pitch, 0, 0)
+end
+
+local function getAimSpeedParams(dist)
+	if dist <= CONFIG.CloseRange then
+		return CONFIG.CloseSmoothness, CONFIG.CloseMaxTurnDegPerSec, 22, 0.28
+	end
+	return CONFIG.FarSmoothness or CONFIG.Smoothness, CONFIG.FarMaxTurnDegPerSec or CONFIG.MaxTurnSpeedDegPerSec, 11, 0.14
 end
 
 -- ═══════════════════════════════════════════════════════
@@ -440,7 +454,12 @@ local function aimlockStep(dt)
 
 	Runtime.lastTargetName = target.name
 
-	-- Jika pengguna sedang menggeser atau memutar layar, sinkronkan arah halus tanpa menarik balik paksa
+	-- Naik ke kepala hanya ketika musuh berada dalam jarak dekat
+	if target.dist > CONFIG.CloseRange then
+		Runtime.smoothedLook = cam.CFrame.LookVector
+		return
+	end
+
 	if (os.clock() - Runtime.lastManualLookTime) < Runtime.manualLookHoldSec then
 		Runtime.smoothedLook = cam.CFrame.LookVector
 		return
@@ -467,9 +486,10 @@ local function aimlockStep(dt)
 		return
 	end
 
-	local maxAngleStep = math.rad(CONFIG.MaxTurnSpeedDegPerSec) * safeDt
-	local smoothFactor = math.clamp(1 - CONFIG.Smoothness, 0.015, 0.35)
-	local alpha = math.clamp(smoothFactor * (safeDt * 12), 0.012, 0.16)
+	local chosenSmooth, chosenMaxTurn, rateScale, maxAlpha = getAimSpeedParams(target.dist)
+	local maxAngleStep = math.rad(chosenMaxTurn) * safeDt
+	local smoothFactor = math.clamp(1 - chosenSmooth, 0.015, 0.55)
+	local alpha = math.clamp(smoothFactor * (safeDt * rateScale), 0.012, maxAlpha)
 	local stepT = math.min(alpha, maxAngleStep / math.max(angleBetween, 0.0001))
 
 	local blendedLook = currentLook:Lerp(desiredLook, math.clamp(stepT, 0, 1))
@@ -498,7 +518,7 @@ local function activate()
 			if not Runtime.on then return end
 			if input.UserInputType == Enum.UserInputType.Touch
 				or input.UserInputType == Enum.UserInputType.MouseMovement then
-				if math.abs(input.Delta.X) > 1.0 or math.abs(input.Delta.Y) > 1.0 then
+				if math.abs(input.Delta.X) > 2.5 or math.abs(input.Delta.Y) > 2.5 then
 					Runtime.lastManualLookTime = os.clock()
 				end
 			end
