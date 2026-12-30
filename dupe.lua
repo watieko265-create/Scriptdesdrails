@@ -1,5 +1,5 @@
 --========================================================
--- features/dupe.lua | DRX HUB V5.1
+-- features/dupe.lua | DRX HUB V5.2
 -- Fitur: Bring Item ASLI (memindahkan barang yang ada di map)
 -- Dipanggil via DRX.SpawnItemSmart(nama, jumlah)
 --========================================================
@@ -37,6 +37,31 @@ local ItemKeys = {
 local GUNS = { ["revolver"] = true, ["shotgun"] = true, ["rifle"] = true }
 
 local busy = false
+
+-- Cari remote geser di mana pun letaknya
+local function findDragRemotes()
+	if DRX.DragRemote then return true end
+	local names = {}
+	for _, obj in ipairs(game:GetService("ReplicatedStorage"):GetDescendants()) do
+		if obj:IsA("RemoteEvent") or obj:IsA("RemoteFunction") or obj:IsA("UnreliableRemoteEvent") then
+			table.insert(names, obj.ClassName .. " " .. obj:GetFullName())
+			local low = string.lower(obj.Name)
+			if obj:IsA("RemoteEvent") then
+				if low:find("startdrag", 1, true) then DRX.DragRemote = obj end
+				if low:find("stopdrag", 1, true) then DRX.DragStopRemote = obj end
+			end
+		end
+	end
+	if DRX.DragRemote then return true end
+
+	-- gagal: salin daftar remote supaya bisa dicek
+	local text = "DAFTAR REMOTE (" .. #names .. ")\n" .. table.concat(names, "\n")
+	print(text)
+	local copied = typeof(setclipboard) == "function" and pcall(setclipboard, text)
+	DRX.Notify(copied and "Daftar remote disalin, tempel ke chat"
+		or ("Remote geser tidak ada, cek console (F9)"))
+	return false
+end
 
 local function matches(obj, name)
 	local low = string.lower(obj.Name)
@@ -145,8 +170,7 @@ function DRX.SpawnItemSmart(displayName, count)
 		DRX.Notify("Bond tidak didukung")
 		return 0, 0, 0
 	end
-	if not DRX.DragRemote then
-		DRX.Notify("⚠️ DragRemote tidak ditemukan")
+	if not findDragRemotes() then
 		return 0, 0, 0
 	end
 	if busy then
@@ -172,4 +196,4 @@ end
 
 DRX.SpawnPhysicalItem = DRX.SpawnItemSmart
 
-print("[DRX][dupe] features/dupe.lua V5.1 loaded.")
+print("[DRX][dupe] features/dupe.lua V5.2 loaded.")
