@@ -20,15 +20,15 @@ local LocalPlayer = DRX.Player or Players.LocalPlayer
 -- KONFIGURASI
 -- ═══════════════════════════════════════════════════════
 local CONFIG = {
-	MaxRange = 210,                 -- jarak maksimum target di depan (stud)
-	MaxFovDegrees = 72,             -- batas sudut pencarian target di depan layar
-	UnlockFovDegrees = 105,         -- batas sudut lebih longgar untuk target yang sedang terkunci
-	PreferFrontConeDegrees = 36,    -- prioritas kuat untuk musuh yang ada di depan layar
-	TargetStickTime = 0.28,         -- toleransi waktu (detik) mempertahankan target yang baru saja terkunci
-	Smoothness = 0.84,              -- 0.80 - 0.92: mengarah halus tanpa getar
-	MaxTurnSpeedDegPerSec = 270,    -- kecepatan putar maksimum per detik saat menyesuaikan ke kepala
+	MaxRange = 205,                 -- jarak maksimum target di depan (stud)
+	MaxFovDegrees = 65,             -- batas sudut pencarian target di depan layar
+	UnlockFovDegrees = 96,          -- batas sudut lebih longgar untuk target yang sedang terkunci
+	PreferFrontConeDegrees = 34,    -- prioritas kuat untuk musuh yang ada di depan layar
+	TargetStickTime = 0.25,         -- toleransi waktu (detik) mempertahankan target yang baru saja terkunci
+	Smoothness = 0.88,              -- 0.85 - 0.93: halus & minim getar saat lock kepala
+	MaxTurnSpeedDegPerSec = 200,    -- kecepatan putar halus agar langsung menyesuaikan ke kepala tanpa getar
 	HeadVerticalOffset = 0.16,      -- penyesuaian vertikal halus ke area kepala (stud)
-	DeadzoneDegrees = 0.18,         -- ambang sudut kecil agar titik lock tetap pas di kepala
+	DeadzoneDegrees = 0.30,         -- ambang sudut agar titik lock stabil di kepala tanpa bergetar
 
 	RequireGunEquipped = true,      -- aktif saat memegang senjata tembakan
 	TrackTargetOnScreen = true,     -- titik merah mengikuti posisi kepala target yang terkunci
@@ -74,7 +74,7 @@ local Runtime = {
 	charAddedConn = nil,
 	inputConn = nil,
 	lastManualLookTime = 0,
-	manualLookHoldSec = 0.03,       -- jeda sangat singkat agar kamera tetap mengikuti target saat perang
+	manualLookHoldSec = 0.06,       -- jeda singkat agar arah tetap langsung menyesuaikan ke kepala
 }
 
 -- ═══════════════════════════════════════════════════════
@@ -261,15 +261,15 @@ local function findNearestHeadTarget()
 		local clampedX = math.clamp(screenPos.X, 0, vp.X)
 		local clampedY = math.clamp(screenPos.Y, 0, vp.Y)
 		local centerDist = (Vector2.new(clampedX, clampedY) - screenCenter).Magnitude
-		local offScreenPenalty = (not onScreen and not isCurrentStick) and 150 or 0
-		local frontPenalty = (angleDeg > CONFIG.PreferFrontConeDegrees and not isCurrentStick) and 180 or 0
-		local stickBonus = isCurrentStick and -220 or 0
+		local offScreenPenalty = (not onScreen and not isCurrentStick) and 160 or 0
+		local frontPenalty = (angleDeg > CONFIG.PreferFrontConeDegrees and not isCurrentStick) and 200 or 0
+		local stickBonus = isCurrentStick and -200 or 0
 
 		local metric
 		if CONFIG.TargetPriority == "distance" then
-			metric = dist + (angleDeg * 0.95) + frontPenalty + offScreenPenalty + stickBonus
+			metric = dist + (angleDeg * 1.0) + frontPenalty + offScreenPenalty + stickBonus
 		else
-			metric = centerDist + (dist * 0.6) + frontPenalty + offScreenPenalty + stickBonus
+			metric = centerDist + (dist * 0.65) + frontPenalty + offScreenPenalty + stickBonus
 		end
 
 		if metric < bestMetric then
@@ -382,8 +382,8 @@ local function updateRedDot(target)
 			local vp = workspace.CurrentCamera and workspace.CurrentCamera.ViewportSize or Vector2.zero
 			local px = curPos.X.Scale * vp.X + curPos.X.Offset
 			local py = curPos.Y.Scale * vp.Y + curPos.Y.Offset
-			local nextX = px + (targetX - px) * 0.65
-			local nextY = py + (targetY - py) * 0.65
+			local nextX = px + (targetX - px) * 0.55
+			local nextY = py + (targetY - py) * 0.55
 			Runtime.crosshairDot.Position = UDim2.fromOffset(nextX, nextY)
 			return
 		end
@@ -406,7 +406,7 @@ local function buildLevelLookCFrame(camPos, targetPos)
 	local yawCF = CFrame.lookAt(Vector3.zero, flatDir.Unit, Vector3.yAxis)
 	local horizDist = flatDir.Magnitude
 	local dy = targetPos.Y - camPos.Y
-	local pitch = math.clamp(math.atan2(dy, math.max(0.001, horizDist)), math.rad(-82), math.rad(82))
+	local pitch = math.clamp(math.atan2(dy, math.max(0.001, horizDist)), math.rad(-80), math.rad(80))
 
 	return CFrame.new(camPos) * yawCF * CFrame.Angles(pitch, 0, 0)
 end
@@ -462,8 +462,8 @@ local function aimlockStep(dt)
 	end
 
 	local maxAngleStep = math.rad(CONFIG.MaxTurnSpeedDegPerSec) * safeDt
-	local smoothFactor = math.clamp(1 - CONFIG.Smoothness, 0.04, 0.65)
-	local alpha = math.clamp(smoothFactor * (safeDt * 20), 0.03, 0.34)
+	local smoothFactor = math.clamp(1 - CONFIG.Smoothness, 0.025, 0.55)
+	local alpha = math.clamp(smoothFactor * (safeDt * 16.5), 0.018, 0.25)
 	local stepT = math.min(alpha, maxAngleStep / math.max(angleBetween, 0.0001))
 
 	local blendedLook = currentLook:Lerp(desiredLook, math.clamp(stepT, 0, 1))
@@ -489,7 +489,7 @@ local function activate()
 			if not Runtime.on then return end
 			if input.UserInputType == Enum.UserInputType.Touch
 				or input.UserInputType == Enum.UserInputType.MouseMovement then
-				if math.abs(input.Delta.X) > 4.5 or math.abs(input.Delta.Y) > 4.5 then
+				if math.abs(input.Delta.X) > 3.5 or math.abs(input.Delta.Y) > 3.5 then
 					Runtime.lastManualLookTime = os.clock()
 				end
 			end
