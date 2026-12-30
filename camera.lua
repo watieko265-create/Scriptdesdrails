@@ -54,7 +54,9 @@ local function applyThirdPerson()
 	local humanoid = getHumanoid(char)
 
 	pcall(function()
-		Player.CameraMode = Enum.CameraMode.Classic
+		if Player.CameraMode ~= Enum.CameraMode.Classic then
+			Player.CameraMode = Enum.CameraMode.Classic
+		end
 		if Player.CameraMinZoomDistance > CONFIG.MinZoom then
 			Player.CameraMinZoomDistance = CONFIG.MinZoom
 		end
@@ -79,12 +81,6 @@ end
 -- Menjaga mode & subject tanpa mengunci jarak zoom per-frame agar zoom mulus bebas getar
 local function keepThirdPersonSafe()
 	if not camLocked or not Player then return end
-
-	pcall(function()
-		if Player.CameraMode ~= Enum.CameraMode.Classic then
-			Player.CameraMode = Enum.CameraMode.Classic
-		end
-	end)
 
 	local cam = workspace.CurrentCamera
 	local humanoid = getHumanoid(Player.Character)
