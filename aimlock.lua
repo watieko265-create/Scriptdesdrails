@@ -1,5 +1,5 @@
 --========================================================
--- features/aimlock.lua | DRX HUB V5.3
+-- features/aimlock.lua | DRX HUB V5.4
 -- Fitur: Aimlock Senjata — titik merah di target depan + lock kepala halus anti-getar
 -- ToggleKey: "AimLock" (sesuai ui.lua)
 --========================================================
@@ -24,7 +24,7 @@ local CONFIG = {
 	MaxFovDegrees = 70,        -- hanya target di depan layar
 	SwitchMargin = 6,          -- ganti target kalau yang baru lebih dekat sekian stud
 
-	AimSpeed = 12,             -- kecepatan naik ke kepala (8 = lembut, 20 = sigap)
+	SmoothTime = 0.09,         -- waktu naik ke kepala (0.06 = cepat, 0.15 = lembut)
 	MaxTurnDegPerSec = 360,    -- batas kecepatan putar
 	HeadVerticalOffset = 0,    -- geser titik bidik ke atas/bawah
 	ManualHold = 0.15,         -- jeda aim setelah layar digeser (detik)
@@ -62,6 +62,7 @@ local Runtime = {
 	lastSeen = 0,
 	aimPoint = nil,    -- titik bidik yang dihaluskan
 	aimChar = nil,
+	aimVelocity = Vector3.zero,
 	label = nil,
 	reported = {},      -- nama NPC yang tidak dikenali (dicetak sekali)
 	npcs = {},          -- [Humanoid] = Model
@@ -307,7 +308,7 @@ local function updateRedDot()
 		Runtime.label = label
 	end
 	if target then
-		label.Text = "Lock: " .. target.name
+		label.Text = "V5.4 | Lock: " .. target.name
 	else
 		-- tampilkan nama NPC terdekat yang tidak masuk daftar musuh
 		local _, root = getMyChar()
@@ -320,7 +321,7 @@ local function updateRedDot()
 				if d < best then name, best = model.Name, d end
 			end
 		end
-		label.Text = name and ("Diabaikan: " .. name) or ""
+		label.Text = name and ("V5.4 | Diabaikan: " .. name) or "V5.4 | Cari target"
 	end
 	if target and target.head and target.head.Parent then
 		local pos, onScreen = cam:WorldToViewportPoint(target.head.Position)
@@ -340,6 +341,7 @@ end
 local function resetAim()
 	Runtime.aimPoint = nil
 	Runtime.aimChar = nil
+	Runtime.aimVelocity = Vector3.zero
 end
 
 local function aimlockStep(dt)
@@ -369,7 +371,14 @@ local function aimlockStep(dt)
 	end
 
 	-- yang dihaluskan titiknya, jadi lari/lompat tidak membuat bidikan ketinggalan
-	Runtime.aimPoint = Runtime.aimPoint:Lerp(target.aimPos, 1 - math.exp(-CONFIG.AimSpeed * dt))
+	-- pegas teredam: mulai lembut, cepat di tengah, berhenti lembut tanpa mantul
+	local omega = 2 / CONFIG.SmoothTime
+	local x = omega * dt
+	local decay = 1 / (1 + x + 0.48 * x * x + 0.235 * x * x * x)
+	local change = Runtime.aimPoint - target.aimPos
+	local temp = (Runtime.aimVelocity + change * omega) * dt
+	Runtime.aimVelocity = (Runtime.aimVelocity - temp * omega) * decay
+	Runtime.aimPoint = target.aimPos + (change + temp) * decay
 	cam.CFrame = CFrame.lookAt(camPos, Runtime.aimPoint, Vector3.yAxis)
 end
 
@@ -405,7 +414,7 @@ local function activate()
 	RunService:BindToRenderStep(Runtime.renderBindName, Enum.RenderPriority.Last.Value, aimlockStep)
 	RunService:BindToRenderStep(Runtime.dotBindName, Enum.RenderPriority.Last.Value + 2, updateRedDot)
 
-	if DRX.Notify then DRX.Notify("🎯 Aimlock V5.3 ON") end
+	if DRX.Notify then DRX.Notify("🎯 Aimlock V5.4 ON") end
 	return true
 end
 
