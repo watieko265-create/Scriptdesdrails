@@ -1,5 +1,5 @@
 --========================================================
--- features/dupe.lua | DRX HUB V5.5
+-- features/dupe.lua | DRX HUB V5.6
 -- Fitur: Bring Item ASLI (memindahkan barang yang ada di map)
 -- Dipanggil via DRX.SpawnItemSmart(nama, jumlah)
 --========================================================
@@ -23,7 +23,14 @@ local CONFIG = {
 	RouteStep    = 700,                  -- jarak antar titik
 	SideOffsets  = { 0, -450, 450 },     -- kiri-kanan rel: rumah & bangunan
 	SweepHeight  = 60,
-	LoadWait     = 0.7,                  -- waktu tunggu area dimuat, naikkan kalau sinyal lambat
+	LoadWait     = 0.35,                 -- tunggu di titik sisir (makin kecil makin cepat)
+	BuildingWait = 0.6,                  -- tunggu di dalam bangunan
+
+	BuildingKeywords = {
+		"house", "store", "shop", "town", "saloon", "bank", "barn", "cabin",
+		"gunsmith", "doctor", "sheriff", "church", "station", "building",
+		"mine", "farm", "fort", "castle", "lab", "outpost", "camp",
+	},
 }
 
 local ItemKeys = {
@@ -134,25 +141,32 @@ local function findItems(name, origin)
 	return list, nearby
 end
 
--- Kalau tidak ketemu, tampilkan nama barang yang benar-benar ada
-local function reportItems()
-	local folder = workspace:FindFirstChild("RuntimeItems")
-	if not folder then
-		DRX.Notify("Folder RuntimeItems tidak ada")
-		return
-	end
-	local counts, names = {}, {}
-	for _, obj in ipairs(folder:GetChildren()) do
-		if not counts[obj.Name] then table.insert(names, obj.Name) end
-		counts[obj.Name] = (counts[obj.Name] or 0) + 1
-	end
-	table.sort(names)
-	for i, n in ipairs(names) do names[i] = n .. " x" .. counts[n] end
+local seenNames = {}     -- nama barang yang terlihat selama menyisir
+local buildingCount = 0
 
-	local text = "BARANG DI MAP: " .. (#names > 0 and table.concat(names, ", ") or "kosong")
+local function rememberItems()
+	local folder = workspace:FindFirstChild("RuntimeItems")
+	if not folder then return end
+	for _, obj in ipairs(folder:GetChildren()) do
+		seenNames[obj.Name] = true
+	end
+end
+
+local function reportItems()
+	local items, folders = {}, {}
+	for n in pairs(seenNames) do table.insert(items, n) end
+	for _, obj in ipairs(workspace:GetChildren()) do
+		if obj:IsA("Folder") or obj:IsA("Model") then table.insert(folders, obj.Name) end
+	end
+	table.sort(items)
+	table.sort(folders)
+
+	local text = "LAPORAN DRX | bangunan dicek: " .. buildingCount
+		.. " | barang terlihat: " .. (#items > 0 and table.concat(items, ", ") or "kosong")
+		.. " | isi workspace: " .. table.concat(folders, ", ", 1, math.min(#folders, 60))
 	print(text)
 	if typeof(setclipboard) == "function" then pcall(setclipboard, text) end
-	DRX.Notify(text)
+	DRX.Notify("Laporan disalin / cek console")
 end
 
 local function moveItem(obj, goal)
@@ -197,22 +211,52 @@ local function buildRoute(startZ)
 end
 
 -- Tahan karakter di udara sementara area dimuat
-local function hover(position)
+local function hover(position, waitTime)
 	local _, hrp = DRX.GetChar()
 	if not hrp then return false end
 	hrp.Anchored = true
 	hrp.CFrame = CFrame.new(position)
-	task.wait(CONFIG.LoadWait)
+	task.wait(waitTime or CONFIG.LoadWait)
 	return true
 end
 
+local function isBuildingName(objName)
+	local low = string.lower(objName)
+	for _, key in ipairs(CONFIG.BuildingKeywords) do
+		if low:find(key, 1, true) then return true end
+	end
+	return false
+end
+
+-- Bangunan yang sudah dimuat dan belum dikunjungi
+local function findBuildings(visited)
+	local list = {}
+	for _, obj in ipairs(workspace:GetDescendants()) do
+		if obj:IsA("Model") and isBuildingName(obj.Name)
+			and not obj:FindFirstChildOfClass("Humanoid") then
+			local pos = DRX.GetObjPos(obj)
+			if pos then
+				-- kunci per petak 40 stud supaya bangunan yang sama tidak diulang
+				local key = math.floor(pos.X / 40) .. ":" .. math.floor(pos.Z / 40)
+				if not visited[key] then
+					visited[key] = true
+					table.insert(list, pos)
+				end
+			end
+		end
+	end
+	return list
+end
+
 local function run(name, label, count, home)
-	local moved, tried = 0, {}
+	local moved, tried, visited = 0, {}, {}
+	seenNames, buildingCount = {}, 0
 
 	-- ambil semua yang terlihat dari titik ini
 	local function collect()
 		local _, hrp = DRX.GetChar()
 		if not hrp then return end
+		rememberItems()
 		for _, entry in ipairs((findItems(name, hrp.Position))) do
 			if moved >= count or cancel then return end
 			local obj = entry.obj
@@ -234,7 +278,28 @@ local function run(name, label, count, home)
 		end
 	end
 
+	-- turun dan masuk ke tiap bangunan yang terlihat, yang terdekat dulu
+	local function checkBuildings()
+		local _, hrp = DRX.GetChar()
+		if not hrp then return end
+		local from = hrp.Position
+		local list = findBuildings(visited)
+		table.sort(list, function(a, b) return (a - from).Magnitude < (b - from).Magnitude end)
+
+		for _, pos in ipairs(list) do
+			if moved >= count or cancel then return end
+			local _, _, hum = DRX.GetChar()
+			if not hum or hum.Health <= 0 then return end
+
+			buildingCount = buildingCount + 1
+			if hover(pos + Vector3.new(0, 4, 0), CONFIG.BuildingWait) then
+				collect()
+			end
+		end
+	end
+
 	collect()
+	checkBuildings()
 
 	local route = buildRoute(home.Position.Z)
 	for index, z in ipairs(route) do
@@ -250,6 +315,7 @@ local function run(name, label, count, home)
 			if moved >= count or cancel then break end
 			if hover(Vector3.new(x, home.Position.Y + CONFIG.SweepHeight, z)) then
 				collect()
+				checkBuildings()
 			end
 		end
 	end
@@ -305,5 +371,5 @@ end
 
 DRX.SpawnPhysicalItem = DRX.SpawnItemSmart
 
-print("[DRX][dupe] features/dupe.lua V5.5 loaded.")
-task.delay(3, function() DRX.Notify("📦 Bring V5.5 siap") end)
+print("[DRX][dupe] features/dupe.lua V5.6 loaded.")
+task.delay(3, function() DRX.Notify("📦 Bring V5.6 siap") end)
