@@ -1,6 +1,6 @@
 --========================================================
 -- features/aimlock.lua | DRX HUB V5.0
--- Fitur: Aimlock Senjata — titik merah + lock halus ke kepala tanpa getar
+-- Fitur: Aimlock Senjata — titik merah di target depan + penyesuaian halus ke kepala
 -- ToggleKey: "AimLock" (sesuai ui.lua)
 --========================================================
 
@@ -20,12 +20,16 @@ local LocalPlayer = DRX.Player or Players.LocalPlayer
 -- KONFIGURASI
 -- ═══════════════════════════════════════════════════════
 local CONFIG = {
-	MaxRange = 220,                 -- jarak maksimum deteksi musuh (stud)
-	MaxFovDegrees = 45,             -- hanya mengunci jika target berada dalam sudut pandang ini
-	Smoothness = 0.90,              -- makin tinggi makin halus (0.85 - 0.94 disarankan)
-	MaxTurnSpeedDegPerSec = 180,    -- batas kecepatan putar agar tidak meloncat/getar
+	MaxRange = 160,                 -- jarak maksimum target di depan (stud)
+	MaxFovDegrees = 38,             -- batas sudut di depan arah pandang agar tidak meloncat ke arah jauh
+	PreferFrontConeDegrees = 20,    -- prioritas kuat untuk musuh yang benar-benar ada di depan layar
+	Smoothness = 0.89,              -- 0.85 - 0.94: halus & minim getar
+	MaxTurnSpeedDegPerSec = 170,    -- kecepatan putar maksimum per detik saat menyesuaikan ke kepala
+	HeadVerticalOffset = 0.15,      -- penyesuaian vertikal halus ke area kepala (stud)
+	DeadzoneDegrees = 0.35,         -- ambang sudut kecil agar tidak bergetar saat sudah pas di kepala
+
 	RequireGunEquipped = true,      -- aktif saat memegang senjata tembakan
-	TrackTargetOnScreen = true,     -- titik merah mengikuti posisi kepala target di layar
+	TrackTargetOnScreen = true,     -- titik merah mengikuti posisi kepala target yang terkunci
 	KeepLevelHorizon = true,        -- menjaga horizon kamera tetap tegak (anti-miring)
 
 	GunKeywords = {
@@ -33,12 +37,14 @@ local CONFIG = {
 		"smg", "ar", "musket", "blaster", "launcher", "ammo", "firearm",
 	},
 
+	-- Titik merah bidikan
 	CrosshairSize = 10,
 	CrosshairColor = Color3.fromRGB(255, 35, 35),
 	CrosshairIdleColor = Color3.fromRGB(190, 60, 60),
 	CrosshairOutline = Color3.fromRGB(255, 255, 255),
 
-	TargetPriority = "nearest-to-cursor", -- "distance" atau "nearest-to-cursor"
+	-- "screen-center" (paling cocok untuk bidik lawan di depan) atau "distance"
+	TargetPriority = "screen-center",
 	IgnoreTeam = true,
 	IgnoreDead = true,
 	IgnoreNPC = false,
@@ -46,7 +52,7 @@ local CONFIG = {
 	FriendlyNpcKeywords = {
 		"banker", "shop", "merchant", "vendor", "villager", "civilian", "npc_friend", "friendly",
 	},
-	NpcScanInterval = 0.45,
+	NpcScanInterval = 0.4,
 	MaxScanNodes = 3500,
 }
 
@@ -64,7 +70,7 @@ local Runtime = {
 	charAddedConn = nil,
 	inputConn = nil,
 	lastManualLookTime = 0,
-	manualLookHoldSec = 0.18,
+	manualLookHoldSec = 0.12,       -- jeda singkat saat layar digeser manual
 }
 
 -- ═══════════════════════════════════════════════════════
@@ -121,7 +127,7 @@ local function hasEquippedGun()
 end
 
 -- ═══════════════════════════════════════════════════════
--- HELPER — CARI TARGET KEPALA
+-- HELPER — CARI TARGET KEPALA DI DEPAN
 -- ═══════════════════════════════════════════════════════
 local function isSameTeam(player)
 	if not CONFIG.IgnoreTeam or not LocalPlayer then return false end
@@ -166,12 +172,19 @@ local function isValidTarget(char, hum)
 	return true
 end
 
-local function getHeadPart(char)
+local function getHeadAimPoint(char)
 	local head = char:FindFirstChild("Head")
 	if head and head:IsA("BasePart") then
-		return head
+		return head, head.Position + Vector3.new(0, CONFIG.HeadVerticalOffset, 0)
 	end
-	return char:FindFirstChild("HumanoidRootPart") or char.PrimaryPart
+
+	local hrp = char:FindFirstChild("HumanoidRootPart") or char.PrimaryPart
+	if hrp and hrp:IsA("BasePart") then
+		-- Estimasi posisi kepala di bagian atas karakter jika part Head tidak bernama "Head"
+		return hrp, hrp.Position + Vector3.new(0, 1.5 + CONFIG.HeadVerticalOffset, 0)
+	end
+
+	return nil, nil
 end
 
 local function refreshNpcCache(myChar)
@@ -200,15 +213,6 @@ local function refreshNpcCache(myChar)
 	Runtime.cachedNpcs = list
 end
 
-local function getCursorScreenPos(cam)
-	local loc = UIS:GetMouseLocation()
-	if loc.X == 0 and loc.Y == 0 then
-		local vp = cam.ViewportSize
-		return Vector2.new(vp.X * 0.5, vp.Y * 0.5)
-	end
-	return Vector2.new(loc.X, loc.Y)
-end
-
 local function findNearestHeadTarget()
 	local myChar, myHrp = getMyChar()
 	local cam = workspace.CurrentCamera
@@ -217,30 +221,38 @@ local function findNearestHeadTarget()
 	local myPos = myHrp.Position
 	local camPos = cam.CFrame.Position
 	local camLook = cam.CFrame.LookVector
-	local cursorPos = getCursorScreenPos(cam)
+	local vp = cam.ViewportSize
+	local screenCenter = Vector2.new(vp.X * 0.5, vp.Y * 0.5)
+
 	local best = nil
 	local bestMetric = math.huge
 
 	local function evaluateCandidate(char, hum)
 		if not isValidTarget(char, hum) then return end
-		local head = getHeadPart(char)
-		if not head then return end
+		local aimPart, aimPos = getHeadAimPoint(char)
+		if not aimPart or not aimPos then return end
 
-		local dist = (head.Position - myPos).Magnitude
+		local dist = (aimPos - myPos).Magnitude
 		if dist > CONFIG.MaxRange then return end
 
-		local toTarget = head.Position - camPos
+		local toTarget = aimPos - camPos
 		if toTarget.Magnitude < 0.25 then return end
 
 		local angleDeg = math.deg(math.acos(math.clamp(camLook:Dot(toTarget.Unit), -1, 1)))
 		if angleDeg > CONFIG.MaxFovDegrees then return end
 
-		local metric = dist
-		if CONFIG.TargetPriority == "nearest-to-cursor" then
-			local screenPos, onScreen = cam:WorldToViewportPoint(head.Position)
-			if not onScreen or screenPos.Z <= 0 then return end
-			local screenDist = (Vector2.new(screenPos.X, screenPos.Y) - cursorPos).Magnitude
-			metric = screenDist + (dist * 0.1)
+		local screenPos, onScreen = cam:WorldToViewportPoint(aimPos)
+		if not onScreen or screenPos.Z <= 0 then return end
+
+		local centerDist = (Vector2.new(screenPos.X, screenPos.Y) - screenCenter).Magnitude
+		local frontPenalty = (angleDeg > CONFIG.PreferFrontConeDegrees) and 450 or 0
+
+		local metric
+		if CONFIG.TargetPriority == "distance" then
+			metric = dist + (angleDeg * 1.4) + frontPenalty
+		else
+			-- Prioritaskan target di depan tengah layar & dekat
+			metric = centerDist + (dist * 0.85) + frontPenalty
 		end
 
 		if metric < bestMetric then
@@ -248,7 +260,9 @@ local function findNearestHeadTarget()
 			best = {
 				char = char,
 				hum = hum,
-				head = head,
+				head = aimPart,
+				aimPos = aimPos,
+				screenPos = Vector2.new(screenPos.X, screenPos.Y),
 				dist = dist,
 				name = char.Name,
 			}
@@ -328,21 +342,26 @@ local function destroyCrosshair()
 	end
 end
 
-local function updateRedDot(cam, target)
+local function updateRedDot(target)
 	if not Runtime.crosshairGui or not Runtime.crosshairDot then return end
 
 	local gunReady = hasEquippedGun()
 	Runtime.crosshairGui.Enabled = gunReady
 	if not gunReady then return end
 
-	if target and target.head then
+	if target and target.screenPos then
 		Runtime.crosshairDot.BackgroundColor3 = CONFIG.CrosshairColor
-		if CONFIG.TrackTargetOnScreen and cam then
-			local vpPos, onScreen = cam:WorldToViewportPoint(target.head.Position)
-			if onScreen and vpPos.Z > 0 then
-				Runtime.crosshairDot.Position = UDim2.fromOffset(vpPos.X, vpPos.Y)
-				return
-			end
+		if CONFIG.TrackTargetOnScreen then
+			local curPos = Runtime.crosshairDot.Position
+			local targetX = target.screenPos.X
+			local targetY = target.screenPos.Y
+			-- Gerakkan titik merah dengan halus agar tidak loncat-loncat
+			local px = curPos.X.Scale * (workspace.CurrentCamera and workspace.CurrentCamera.ViewportSize.X or 0) + curPos.X.Offset
+			local py = curPos.Y.Scale * (workspace.CurrentCamera and workspace.CurrentCamera.ViewportSize.Y or 0) + curPos.Y.Offset
+			local nextX = px + (targetX - px) * 0.45
+			local nextY = py + (targetY - py) * 0.45
+			Runtime.crosshairDot.Position = UDim2.fromOffset(nextX, nextY)
+			return
 		end
 	else
 		Runtime.crosshairDot.BackgroundColor3 = CONFIG.CrosshairIdleColor
@@ -352,7 +371,7 @@ local function updateRedDot(cam, target)
 end
 
 -- ═══════════════════════════════════════════════════════
--- ARAH KAMERA TEGAK & HALUS
+-- PENYESUAIAN ARAH HALUS KE KEPALA (ANTI-MIRING & ANTI-GETAR)
 -- ═══════════════════════════════════════════════════════
 local function buildLevelLookCFrame(camPos, targetPos)
 	local flatDir = Vector3.new(targetPos.X - camPos.X, 0, targetPos.Z - camPos.Z)
@@ -378,29 +397,29 @@ local function aimlockStep(dt)
 	if not cam then return end
 
 	if not hasEquippedGun() then
-		updateRedDot(cam, nil)
+		updateRedDot(nil)
 		Runtime.lastTargetName = ""
 		return
 	end
 
 	local target = findNearestHeadTarget()
-	updateRedDot(cam, target)
+	updateRedDot(target)
 
-	if not target or not target.head then
+	if not target or not target.aimPos then
 		Runtime.lastTargetName = ""
 		return
 	end
 
 	Runtime.lastTargetName = target.name
 
-	-- Biarkan geser layar manual berjalan mulus tanpa tarikan balik
+	-- Beri ruang singkat saat layar digeser manual
 	if (os.clock() - Runtime.lastManualLookTime) < Runtime.manualLookHoldSec then
 		return
 	end
 
 	local safeDt = math.clamp(dt or (1 / 60), 0.001, 0.05)
 	local camPos = cam.CFrame.Position
-	local targetPos = target.head.Position
+	local targetPos = target.aimPos
 
 	if (targetPos - camPos).Magnitude < 0.25 then
 		return
@@ -410,20 +429,23 @@ local function aimlockStep(dt)
 		and buildLevelLookCFrame(camPos, targetPos)
 		or CFrame.lookAt(camPos, targetPos, Vector3.yAxis)
 
-	local maxAngleStep = math.rad(CONFIG.MaxTurnSpeedDegPerSec) * safeDt
-	local smoothFactor = math.clamp(1 - CONFIG.Smoothness, 0.02, 0.5)
-	local alpha = math.clamp(smoothFactor * (safeDt * 14), 0.01, 0.2)
-
 	local currentLook = cam.CFrame.LookVector
 	local desiredLook = desired.LookVector
 	local angleBetween = math.acos(math.clamp(currentLook:Dot(desiredLook), -1, 1))
 
-	if angleBetween > math.rad(0.2) then
-		local stepT = math.min(alpha, maxAngleStep / math.max(angleBetween, 0.0001))
-		local blendedLook = currentLook:Lerp(desiredLook, math.clamp(stepT, 0, 1))
-		if blendedLook.Magnitude > 0.0001 then
-			cam.CFrame = CFrame.lookAt(camPos, camPos + blendedLook.Unit, Vector3.yAxis)
-		end
+	-- Deadzone kecil agar saat sudah mengarah ke kepala tidak bergetar
+	if angleBetween <= math.rad(CONFIG.DeadzoneDegrees) then
+		return
+	end
+
+	local maxAngleStep = math.rad(CONFIG.MaxTurnSpeedDegPerSec) * safeDt
+	local smoothFactor = math.clamp(1 - CONFIG.Smoothness, 0.02, 0.5)
+	local alpha = math.clamp(smoothFactor * (safeDt * 15), 0.015, 0.22)
+	local stepT = math.min(alpha, maxAngleStep / math.max(angleBetween, 0.0001))
+
+	local blendedLook = currentLook:Lerp(desiredLook, math.clamp(stepT, 0, 1))
+	if blendedLook.Magnitude > 0.0001 then
+		cam.CFrame = CFrame.lookAt(camPos, camPos + blendedLook.Unit, Vector3.yAxis)
 	end
 end
 
@@ -442,7 +464,7 @@ local function activate()
 			if not Runtime.on then return end
 			if input.UserInputType == Enum.UserInputType.Touch
 				or input.UserInputType == Enum.UserInputType.MouseMovement then
-				if math.abs(input.Delta.X) > 0.5 or math.abs(input.Delta.Y) > 0.5 then
+				if math.abs(input.Delta.X) > 1.2 or math.abs(input.Delta.Y) > 1.2 then
 					Runtime.lastManualLookTime = os.clock()
 				end
 			end
@@ -466,7 +488,7 @@ local function activate()
 	)
 
 	if DRX.Notify then
-		DRX.Notify("🎯 Aimlock Senjata ON (Halus)")
+		DRX.Notify("🎯 Aimlock Senjata ON")
 	end
 	return true
 end
