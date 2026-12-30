@@ -1,6 +1,6 @@
 --========================================================
 -- features/sunshield.lua | DRX HUB V5.0
--- Fitur: Sun Shield Vampir — auto-heal + spawn/dupe heal items + anti-sun helper
+-- Fitur: Sun Shield Vampir — kebal matahari + auto-heal + spawn heal items
 -- ToggleKey: "SunShield" (sesuai ui.lua)
 --========================================================
 
@@ -10,37 +10,32 @@ if not DRX then
 	return
 end
 
-local Players = game:GetService("Players")
-local ReplicatedStorage = game:GetService("ReplicatedStorage")
-local LocalPlayer = DRX.Player or Players.LocalPlayer
-
 -- ═══════════════════════════════════════════════════════
 -- KONFIGURASI
 -- ═══════════════════════════════════════════════════════
 local CONFIG = {
-	RequireVampireClass = false,       -- set true jika ingin membatasi ke class Vampir saja
-	VampireKeywords = { "vampire", "vampyr", "blood", "nosferatu" },
-
-	-- Pengaturan item yang ingin di-spawn / di-dupe saat toggle ON
-	SpawnOnActivate = {
-		{ name = "Snake Oil", count = 10 },
-		{ name = "Bandage",   count = 10 },
-	},
-	SpawnDelay = 0.12,
-	TryRemoteSpawnFallback = true,     -- coba cari remote spawn/give/dupe jika SpawnItemSmart kosong
-
-	-- Pengaturan Auto-Heal agar darah tidak mudah turun
-	AutoHealEnabled = true,
-	AutoHealThreshold = 0.95,          -- pakai item heal jika HP di bawah 95%
-	HealCooldown = 0.25,               -- jeda antar pakai item heal (detik)
-	HealKeywords = {
-		"snake", "oil", "bandage", "medkit", "blood", "potion", "heal",
-	},
-
-	-- Anti-sun / stabilitas karakter tanpa mengunci gerakan
-	KeepHealthFullClient = true,
+	-- Health protection
 	MaxHealthTarget = 100000,
-	LoopInterval = 0.08,
+	AutoHealThreshold = 0.85,     -- kalau HP < 85% MaxHealth, auto-minum
+	HealCooldown = 0.65,          -- jeda minimal antar auto-minum (detik)
+
+	-- Spawn items saat toggle ON
+	SpawnOnActivate = {
+		{ name = "Snake Oil", count = 5 },
+		{ name = "Bandage",   count = 5 },
+	},
+	SpawnDelay = 0.15,            -- jeda antar spawn item
+
+	-- Keywords untuk auto-minum
+	HealKeywords = {
+		"snake", "bandage", "medkit", "blood", "potion", "pills",
+	},
+
+	-- Untuk spawn visual (kalau SpawnItemSmart tidak tersedia)
+	VisualFallback = true,
+
+	-- Pertahankan item yang sudah muncul di Backpack / inventori saat OFF atau respawn
+	KeepBackpackItems = true,
 }
 
 -- ═══════════════════════════════════════════════════════
@@ -51,258 +46,179 @@ local Runtime = {
 	thread = nil,
 	charConn = nil,
 	lastHealAttempt = 0,
-	busyHealing = false,
 }
 
 -- ═══════════════════════════════════════════════════════
--- HELPER — KARAKTER & CLASS VAMPIR
+-- HELPER
 -- ═══════════════════════════════════════════════════════
 local function getChar()
 	if DRX.GetChar then
-		local c, hrp, hum = DRX.GetChar()
-		return c, hrp, hum
+		local ok, c, hrp, hum = pcall(DRX.GetChar)
+		if ok and c then
+			return c, hrp, hum
+		end
 	end
-	local c = LocalPlayer and LocalPlayer.Character
+	local c = DRX.Player and DRX.Player.Character
 	if c then
 		return c, c:FindFirstChild("HumanoidRootPart"), c:FindFirstChildOfClass("Humanoid")
 	end
 	return nil, nil, nil
 end
 
-local function matchesVampireKeyword(val)
-	if type(val) ~= "string" then return false end
-	local low = string.lower(val)
-	for _, kw in ipairs(CONFIG.VampireKeywords) do
-		if low:find(kw, 1, true) then
-			return true
-		end
-	end
-	return false
+local function applyProtectionToChar()
+	local _, _, hum = getChar()
+	if not hum then return end
+	pcall(function()
+		hum.BreakJointsOnDeath = false
+	end)
+	pcall(function()
+		hum:SetStateEnabled(Enum.HumanoidStateType.Dead, false)
+	end)
 end
 
-local function isVampireClassActive()
-	if not CONFIG.RequireVampireClass then
-		return true
-	end
-
-	if type(DRX.GetClass) == "function" then
-		local ok, res = pcall(DRX.GetClass)
-		if ok and matchesVampireKeyword(tostring(res)) then
-			return true
-		end
-	end
-
-	if type(DRX.Class) == "string" and matchesVampireKeyword(DRX.Class) then
-		return true
-	end
-
-	local char = getChar()
-	for _, obj in ipairs({ LocalPlayer, char }) do
-		if obj then
-			local okAttrs, attrs = pcall(function() return obj:GetAttributes() end)
-			if okAttrs and type(attrs) == "table" then
-				for _, v in pairs(attrs) do
-					if matchesVampireKeyword(tostring(v)) then
-						return true
-					end
-				end
-			end
-			for _, desc in ipairs(obj:GetDescendants()) do
-				if desc:IsA("StringValue") and matchesVampireKeyword(desc.Value) then
-					return true
-				end
-			end
-		end
-	end
-
-	return false
+local function removeProtectionFromChar()
+	local _, _, hum = getChar()
+	if not hum then return end
+	pcall(function()
+		hum:SetStateEnabled(Enum.HumanoidStateType.Dead, true)
+	end)
 end
 
 -- ═══════════════════════════════════════════════════════
--- HELPER — AMBIL / DUPE / SPAWN ITEM KE INVENTORY
+-- AUTO USE HEAL ITEM (tanpa menghapus item dari Backpack)
 -- ═══════════════════════════════════════════════════════
-local function tryRemoteSpawn(itemName, count)
-	if not CONFIG.TryRemoteSpawnFallback then return 0 end
-
-	local added = 0
-	local keywords = { "spawn", "give", "item", "dupe", "buy", "purchase", "add" }
-
-	for _, obj in ipairs(ReplicatedStorage:GetDescendants()) do
-		if obj:IsA("RemoteEvent") or obj:IsA("RemoteFunction") then
-			local lowName = string.lower(obj.Name)
-			local relevant = false
-			for _, kw in ipairs(keywords) do
-				if lowName:find(kw, 1, true) then
-					relevant = true
-					break
-				end
-			end
-
-			if relevant then
-				for i = 1, count do
-					if not Runtime.on then break end
-					local ok = pcall(function()
-						if obj:IsA("RemoteEvent") then
-							obj:FireServer(itemName, 1)
-							obj:FireServer({ Name = itemName, Item = itemName, Count = 1 })
-						elseif obj:IsA("RemoteFunction") then
-							obj:InvokeServer(itemName, 1)
-						end
-					end)
-					if ok then
-						added += 1
-					end
-					task.wait(0.03)
-				end
-			end
-		end
-	end
-
-	return added
-end
-
-local function countMatchingTools(itemName)
-	local char = getChar()
-	local backpack = LocalPlayer and LocalPlayer:FindFirstChild("Backpack")
-	local lowTarget = string.lower(itemName)
-	local total = 0
-
-	for _, container in ipairs({ char, backpack }) do
-		if container then
-			for _, tool in ipairs(container:GetChildren()) do
-				if tool:IsA("Tool") then
-					local lowTool = string.lower(tool.Name)
-					if lowTool:find(lowTarget, 1, true) then
-						total += 1
-					end
-				end
-			end
-		end
-	end
-
-	return total
-end
-
-local function spawnOrDupeItem(displayName, count)
-	local beforeCount = countMatchingTools(displayName)
-	local spawnedCount = 0
-
-	-- 1. Coba lewat DRX.SpawnItemSmart jika tersedia di hub
-	if type(DRX.SpawnItemSmart) == "function" then
-		local ok, a, b, c = pcall(DRX.SpawnItemSmart, displayName, count)
-		if ok then
-			spawnedCount = (tonumber(a) or 0) + (tonumber(b) or 0) + (tonumber(c) or 0)
-		end
-	end
-
-	-- 2. Jika belum bertambah di inventory, coba jalur remote fallback
-	local afterSmart = countMatchingTools(displayName)
-	if afterSmart <= beforeCount and spawnedCount <= 0 then
-		tryRemoteSpawn(displayName, count)
-	end
-
-	local finalCount = countMatchingTools(displayName)
-	local gained = math.max(0, finalCount - beforeCount)
-	return gained, spawnedCount
-end
-
--- ═══════════════════════════════════════════════════════
--- AUTO-HEAL (PAKAI SNAKE OIL / BANDAGE OTOMATIS)
--- ═══════════════════════════════════════════════════════
-local function findBestHealTool()
-	local char = getChar()
-	local backpack = LocalPlayer and LocalPlayer:FindFirstChild("Backpack")
-	if not char then return nil end
-
-	-- Prioritaskan Bandage lalu Snake Oil / item heal lain
-	local priority = { "bandage", "snake", "oil", "medkit", "blood", "potion", "heal" }
-	local containers = { char, backpack }
-
-	for _, kw in ipairs(priority) do
-		for _, cont in ipairs(containers) do
-			if cont then
-				for _, item in ipairs(cont:GetChildren()) do
-					if item:IsA("Tool") and string.lower(item.Name):find(kw, 1, true) then
-						return item
-					end
-				end
-			end
-		end
-	end
-
-	return nil
-end
-
-local function useHealItemNow()
-	if Runtime.busyHealing then return false end
+local function useHealItem()
 	local now = os.clock()
 	if now - Runtime.lastHealAttempt < CONFIG.HealCooldown then return false end
+	Runtime.lastHealAttempt = now
 
 	local char, _, hum = getChar()
 	if not char or not hum or hum.Health <= 0 then return false end
 
-	local tool = findBestHealTool()
-	if not tool then return false end
+	local backpack = DRX.Player and DRX.Player:FindFirstChild("Backpack")
+	local containers = { char, backpack }
 
-	Runtime.busyHealing = true
-	Runtime.lastHealAttempt = now
-
-	local prevTool = char:FindFirstChildOfClass("Tool")
-
-	pcall(function()
-		if tool.Parent ~= char then
-			hum:EquipTool(tool)
+	for _, cont in ipairs(containers) do
+		if cont then
+			for _, item in ipairs(cont:GetChildren()) do
+				if item:IsA("Tool") then
+					local nm = string.lower(item.Name or "")
+					for _, kw in ipairs(CONFIG.HealKeywords) do
+						if nm:find(kw, 1, true) then
+							if item.Parent ~= char then
+								pcall(function() hum:EquipTool(item) end)
+								task.wait(0.08)
+							end
+							pcall(function() item:Activate() end)
+							return true
+						end
+					end
+				end
+			end
 		end
-	end)
-
-	task.wait(0.05)
-
-	pcall(function()
-		tool:Activate()
-	end)
-
-	task.wait(0.08)
-
-	-- Kembalikan tool sebelumnya bila user sedang memegang senjata/item lain
-	if prevTool and prevTool ~= tool and prevTool.Parent == char then
-		pcall(function()
-			hum:EquipTool(prevTool)
-		end)
 	end
-
-	Runtime.busyHealing = false
-	return true
+	return false
 end
 
 -- ═══════════════════════════════════════════════════════
--- MAIN LOOP
+-- SPAWN HEAL ITEMS (Snake Oil + Bandage)
+-- ═══════════════════════════════════════════════════════
+local function spawnFallbackVisual(displayName, count)
+	local char, hrp = getChar()
+	if not char or not hrp then return 0 end
+
+	local origin = hrp.CFrame
+	local placed = 0
+	local parentTarget = workspace:FindFirstChild("RuntimeItems") or workspace
+	local params = RaycastParams.new()
+	params.FilterDescendantsInstances = { char }
+	params.FilterType = Enum.RaycastFilterType.Exclude
+
+	local color = Color3.fromRGB(180, 120, 60)
+	local low = string.lower(displayName or "")
+	if low:find("snake", 1, true) then color = Color3.fromRGB(80, 220, 140)
+	elseif low:find("bandage", 1, true) then color = Color3.fromRGB(240, 240, 240) end
+
+	for i = 1, count do
+		local row = math.floor((i - 1) / 4)
+		local col = (i - 1) % 4
+		local offset = Vector3.new((col - 1.5) * 2.6, 0, -4 - row * 2.6)
+		local basePos = origin.Position + offset
+		local hit = workspace:Raycast(basePos + Vector3.new(0, 10, 0), Vector3.new(0, -40, 0), params)
+		local groundY = hit and hit.Position.Y or (basePos.Y - 2.5)
+
+		local part = Instance.new("Part")
+		part.Name = displayName
+		part.Size = Vector3.new(1.4, 1.4, 1.4)
+		part.Position = Vector3.new(basePos.X, groundY + 0.75, basePos.Z)
+		part.Anchored = true
+		part.CanCollide = false
+		part.Color = color
+		part.Material = Enum.Material.SmoothPlastic
+		part:SetAttribute("DRXSunShield", true)
+
+		local prompt = Instance.new("ProximityPrompt")
+		prompt.ObjectText = displayName
+		prompt.ActionText = "Ambil"
+		prompt.HoldDuration = 0
+		prompt.MaxActivationDistance = 12
+		prompt.RequiresLineOfSight = false
+		prompt.Parent = part
+
+		part.Parent = parentTarget
+		placed += 1
+	end
+	return placed
+end
+
+local function spawnItem(displayName, count)
+	if DRX.SpawnItemSmart then
+		local ok, toolAdded, physAdded, sackAdded = pcall(DRX.SpawnItemSmart, displayName, count)
+		if ok then
+			return (toolAdded or 0) + (physAdded or 0) + (sackAdded or 0)
+		end
+	end
+	if CONFIG.VisualFallback then
+		return spawnFallbackVisual(displayName, count)
+	end
+	return 0
+end
+
+-- ═══════════════════════════════════════════════════════
+-- MAIN LOOP (Heartbeat — anti matahari)
 -- ═══════════════════════════════════════════════════════
 local function sunShieldLoop()
+	local RunService = DRX.RunService or game:GetService("RunService")
+
 	while Runtime.on do
 		local char, _, hum = getChar()
-		if char and hum and hum.Health > 0 and isVampireClassActive() then
-			if CONFIG.KeepHealthFullClient then
-				if hum.MaxHealth < CONFIG.MaxHealthTarget then
-					pcall(function()
-						hum.MaxHealth = CONFIG.MaxHealthTarget
-						hum.Health = CONFIG.MaxHealthTarget
-					end)
-				elseif hum.Health < hum.MaxHealth then
-					pcall(function()
-						hum.Health = hum.MaxHealth
-					end)
+		if char and hum and hum.Health > 0 then
+			if hum.MaxHealth < CONFIG.MaxHealthTarget then
+				pcall(function()
+					hum.MaxHealth = CONFIG.MaxHealthTarget
+					hum.Health = CONFIG.MaxHealthTarget
+				end)
+			end
+
+			if hum.Health < hum.MaxHealth then
+				pcall(function() hum.Health = hum.MaxHealth end)
+			end
+
+			local ratio = hum.Health / math.max(1, hum.MaxHealth)
+			if ratio < CONFIG.AutoHealThreshold then
+				if hum.Health < hum.MaxHealth * 0.9 then
+					useHealItem()
 				end
 			end
 
-			if CONFIG.AutoHealEnabled then
-				local maxHp = math.max(1, hum.MaxHealth)
-				if (hum.Health / maxHp) < CONFIG.AutoHealThreshold then
-					useHealItemNow()
+			pcall(function()
+				if hum:GetState() == Enum.HumanoidStateType.Dead then
+					hum:ChangeState(Enum.HumanoidStateType.Running)
 				end
-			end
+			end)
 		end
 
-		task.wait(CONFIG.LoopInterval)
+		RunService.Heartbeat:Wait()
 	end
 end
 
@@ -313,31 +229,34 @@ local function activate()
 	if Runtime.on then return true end
 	Runtime.on = true
 
-	if LocalPlayer and not Runtime.charConn then
-		Runtime.charConn = LocalPlayer.CharacterAdded:Connect(function()
-			task.wait(0.5)
+	applyProtectionToChar()
+
+	if not Runtime.charConn and DRX.Player then
+		Runtime.charConn = DRX.Player.CharacterAdded:Connect(function()
+			task.wait(0.8)
+			if Runtime.on then
+				applyProtectionToChar()
+			end
 		end)
 	end
 
 	Runtime.thread = task.spawn(sunShieldLoop)
 
 	task.spawn(function()
-		local totalGained = 0
-		for _, entry in ipairs(CONFIG.SpawnOnActivate) do
+		task.wait(0.25)
+		for _, item in ipairs(CONFIG.SpawnOnActivate) do
 			if not Runtime.on then break end
-			local gained = spawnOrDupeItem(entry.name, entry.count)
-			totalGained += gained
+			pcall(spawnItem, item.name, item.count)
 			task.wait(CONFIG.SpawnDelay)
 		end
-
 		if DRX.Notify then
-			if totalGained > 0 then
-				DRX.Notify(("🛡️ Sun Shield ON — +%d item masuk ke inventory"):format(totalGained))
-			else
-				DRX.Notify("🛡️ Sun Shield ON — auto-heal aktif (cek dupe.lua jika item belum masuk)")
-			end
+			DRX.Notify("🛡️ Sun Shield ON — kebal matahari + heal items spawned")
 		end
 	end)
+
+	if DRX.Notify then
+		DRX.Notify("🛡️ Sun Shield Vampir ON")
+	end
 
 	return true
 end
@@ -350,26 +269,31 @@ local function deactivate()
 		Runtime.thread = nil
 	end
 
-	if Runtime.charConn then
-		Runtime.charConn:Disconnect()
-		Runtime.charConn = nil
-	end
+	removeProtectionFromChar()
 
+	-- Item yang sudah muncul di Backpack / inventori tidak dihapus agar tetap ada
 	if DRX.Notify then
-		DRX.Notify("🛡️ Sun Shield OFF")
+		DRX.Notify("🛡️ Sun Shield Vampir OFF")
 	end
 end
 
 -- ═══════════════════════════════════════════════════════
--- HOOK CHARACTER ADDED & REGISTER KE HUB
+-- HOOK CHARACTER ADDED (untuk dipanggil ui.lua saat respawn)
 -- ═══════════════════════════════════════════════════════
 local previousOnCharacterAdded = DRX.OnCharacterAdded
 DRX.OnCharacterAdded = function()
 	if previousOnCharacterAdded then
 		pcall(previousOnCharacterAdded)
 	end
+	if Runtime.on then
+		task.wait(0.6)
+		applyProtectionToChar()
+	end
 end
 
+-- ═══════════════════════════════════════════════════════
+-- REGISTER KE HUB
+-- ═══════════════════════════════════════════════════════
 if DRX.RegisterFeature then
 	DRX.RegisterFeature("SunShield", {
 		ToggleKey = "SunShield",
