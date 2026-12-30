@@ -1,444 +1,596 @@
 --========================================================
--- dupe.lua | DRX HUB V5.0 — BRING ITEM (ECS SACK + TOOL)
+-- features/dupe.lua | DRX HUB V5.0
+-- Fitur: Bring Item + Dupe (Backpack + Sack + Fisik)
+-- Tidak butuh toggle — dipanggil via DRX.SpawnItemSmart()
+-- Dipanggil oleh: ui.lua (BRING), sunshield.lua (auto spawn)
 --========================================================
-
-local Players = game:GetService("Players")
-local RS = game:GetService("ReplicatedStorage")
 
 local DRX = _G.DRX
-if not DRX then return warn("[DRX][dupe] hub belum siap") end
+if not DRX then
+	warn("[DRX][dupe] core.lua belum di-load.")
+	return
+end
 
-local Player = DRX.Player or Players.LocalPlayer
-local CONFIG = { DefaultCount = 5, MaxCount = 50 }
+-- ═══════════════════════════════════════════════════════
+-- IDEMPOTENT GUARD
+-- ═══════════════════════════════════════════════════════
+if DRX._DUPE_LOADED then
+	print("[DRX][dupe] Sudah loaded sebelumnya, skip.")
+	return
+end
+DRX._DUPE_LOADED = true
 
--- Mapping nama UI (ID/EN) -> kandidat ObjectId Sack + keyword model + tipe
-local ITEM_DB = {
-    { names = {"batu bara","coal","batubara"}, sackIds = {"coal","Coal","batu_bara"}, keys = {"coal","batu bara","batubara"}, kind = "material" },
-    { names = {"perban","bandage"}, sackIds = {"bandage","Bandage","perban"}, keys = {"perban","bandage"}, kind = "heal", heal = 30 },
-    { names = {"minyak ular","snake oil","snakeoil","snake_oil"}, sackIds = {"snakeoil","snake_oil","SnakeOil","snake"}, keys = {"minyak ular","snake oil","snakeoil","snake_oil"}, kind = "heal", heal = 50 },
-    { names = {"pistol revolver","revolver"}, sackIds = {"revolver","Revolver"}, keys = {"revolver"}, kind = "weapon" },
-    { names = {"shotgun"}, sackIds = {"shotgun","Shotgun"}, keys = {"shotgun"}, kind = "weapon" },
-    { names = {"rifle"}, sackIds = {"rifle","Rifle"}, keys = {"rifle"}, kind = "weapon" },
-    { names = {"revolver ammo","revolverammo"}, sackIds = {"revolverammo","revolver_ammo"}, keys = {"revolver ammo","revolverammo","ammo"}, kind = "ammo" },
-    { names = {"shotgun shells","shotgunshells","shells"}, sackIds = {"shotgunshells","shotgun_shells","shells"}, keys = {"shotgun shell","shells","shell"}, kind = "ammo" },
-    { names = {"rifle ammo","rifleammo"}, sackIds = {"rifleammo","rifle_ammo"}, keys = {"rifle ammo","rifleammo"}, kind = "ammo" },
-    { names = {"molotov"}, sackIds = {"molotov","Molotov"}, keys = {"molotov"}, kind = "throwable" },
-    { names = {"dynamite"}, sackIds = {"dynamite","Dynamite"}, keys = {"dynamite"}, kind = "throwable" },
-    { names = {"gold bar","goldbar","emas"}, sackIds = {"goldbar","gold_bar","gold"}, keys = {"gold bar","goldbar","gold"}, kind = "valuable" },
+local Players = game:GetService("Players")
+local LocalPlayer = DRX.Player or Players.LocalPlayer
+
+-- ═══════════════════════════════════════════════════════
+-- KONFIGURASI
+-- ═══════════════════════════════════════════════════════
+local CONFIG = {
+	MaxItemSize      = 18,
+	MinItemSize      = 0.2,
+	MaxSourceDist    = 800,
+	MaxScanNodes     = 4500, -- batas scan agar tidak freeze di map besar
+
+	PhysicalSpacingX = 2.6,
+	PhysicalSpacingZ = 2.6,
+	PhysicalRowSize  = 4,
+	PhysicalOffsetZ  = -4,
+
+	GroundRayHeight  = 10,
+	GroundRayDepth   = 40,
+
+	DefaultCount     = 10,
+	MaxCount         = 50,
 }
 
-local function findEntry(name)
-    local low = string.lower(name or "")
-    for _, e in ipairs(ITEM_DB) do
-        for _, nm in ipairs(e.names) do
-            if low == nm or low:find(nm, 1, true) then return e end
-        end
-    end
-    return { names = {low}, sackIds = {low}, keys = {low}, kind = "material" }
+-- ═══════════════════════════════════════════════════════
+-- MAPPING ITEM
+-- ═══════════════════════════════════════════════════════
+local ItemSackFormats = {
+	["coal"]           = { "coal", "Coal", "COAL" },
+	["bandage"]        = { "bandage", "Bandage", "BANDAGE" },
+	["snake oil"]      = { "snakeoil", "snake_oil", "SnakeOil", "snake" },
+	["revolver"]       = { "revolver", "Revolver" },
+	["shotgun"]        = { "shotgun", "Shotgun" },
+	["rifle"]          = { "rifle", "Rifle" },
+	["revolver ammo"]  = { "revolverammo", "revolver_ammo", "revolverAmmo" },
+	["shotgun shells"] = { "shotgunshells", "shotgun_shells", "shells", "shell" },
+	["rifle ammo"]     = { "rifleammo", "rifle_ammo" },
+	["molotov"]        = { "molotov", "Molotov" },
+	["dynamite"]       = { "dynamite", "Dynamite" },
+	["gold bar"]       = { "goldbar", "gold_bar", "gold" },
+}
+
+local ItemSearchKeys = {
+	["coal"]           = { "coal" },
+	["bandage"]        = { "bandage" },
+	["snake oil"]      = { "snake oil", "snakeoil", "snake_oil", "snake" },
+	["revolver"]       = { "revolver" },
+	["shotgun"]        = { "shotgun" },
+	["rifle"]          = { "rifle" },
+	["revolver ammo"]  = { "revolver ammo", "revolverammo", "ammo" },
+	["shotgun shells"] = { "shotgun shell", "shell", "shells" },
+	["rifle ammo"]     = { "rifle ammo", "rifleammo", "ammo" },
+	["molotov"]        = { "molotov" },
+	["dynamite"]       = { "dynamite" },
+	["gold bar"]       = { "gold bar", "goldbar", "gold" },
+}
+
+-- ═══════════════════════════════════════════════════════
+-- HELPER
+-- ═══════════════════════════════════════════════════════
+local function log(msg, level)
+	if type(DRX.Log) == "function" then
+		pcall(DRX.Log, level or "fitur", "[dupe] " .. tostring(msg))
+	else
+		print("[DRX][dupe] " .. tostring(msg))
+	end
 end
 
-local function matches(text, keys)
-    if type(text) ~= "string" then return false end
-    local low = string.lower(text)
-    for _, k in ipairs(keys) do
-        if low:find(k, 1, true) then return true end
-    end
-    return false
+local function getPlayerCharAndHrp()
+	if type(DRX.GetChar) == "function" then
+		local ok, c, hrp = pcall(DRX.GetChar)
+		if ok and c then
+			return c, hrp or c:FindFirstChild("HumanoidRootPart")
+		end
+	end
+	local c = LocalPlayer and LocalPlayer.Character
+	return c, c and c:FindFirstChild("HumanoidRootPart")
 end
 
-local function getActiveChar()
-    if DRX.GetActiveCharacter then
-        local c = DRX.GetActiveCharacter()
-        if c then return c end
-    end
-    local shadow = workspace:FindFirstChild("DRX_ShadowBody")
-    if shadow then return shadow end
-    return Player.Character
+local function matchesAnyKey(nameStr, keys)
+	if type(nameStr) ~= "string" then return false end
+	local low = string.lower(nameStr)
+	for _, k in ipairs(keys) do
+		if low:find(k, 1, true) then
+			return true
+		end
+	end
+	return false
 end
 
---========================================================
--- 1) ECS SACK INJECTION (biar masuk Kantong & bisa dijual)
---========================================================
-local function waitECS()
-    local tries = 0
-    while tries < 30 do
-        if DRX.ECS and DRX.ECS.ready then return DRX.ECS end
-        task.wait(0.1)
-        tries = tries + 1
-    end
-    return DRX.ECS
+local function getItemKeys(displayName)
+	local low = string.lower(tostring(displayName or ""))
+	return ItemSearchKeys[low] or { low }
 end
 
-local function makeSackItem(schema, objId, amount)
-    local item = {}
-    if type(schema) == "table" then
-        for k, v in pairs(schema) do item[k] = v end
-    end
-
-    local setObj, setAmt = false, false
-    for k in pairs(item) do
-        local kl = string.lower(k)
-        if kl:find("id") or kl:find("name") or kl:find("type") or kl == "key" then
-            item[k] = objId
-            setObj = true
-        elseif kl:find("amount") or kl:find("count") or kl:find("quantity") or kl == "qty" then
-            item[k] = amount
-            setAmt = true
-        end
-    end
-
-    if not schema then
-        item.ObjectId = objId
-        item.Id = objId
-        item.id = objId
-        item.Name = objId
-        item.name = objId
-        item.Type = objId
-        item.type = objId
-        item.Amount = amount
-        item.Count = amount
-        item.count = amount
-        item.Quantity = amount
-        item.quantity = amount
-        item.qty = amount
-    else
-        if not setObj then item.ObjectId = objId; item.id = objId; item.name = objId end
-        if not setAmt then item.Amount = amount; item.Count = amount; item.count = amount end
-    end
-
-    return item
+local function getSackFormats(displayName)
+	local low = string.lower(tostring(displayName or ""))
+	return ItemSackFormats[low] or { low:gsub("%s+", "") }
 end
 
-local function addToSack(entry, count)
-    local ECS = waitECS()
-    if not ECS or not ECS.world or not ECS.comps then return 0 end
-
-    local world, comps = ECS.world, ECS.comps
-
-    -- Cari komponen Sack
-    local sackId = comps.Sack or comps.Inventory or comps.Kantong or comps.Bag
-    if not sackId then
-        for k, v in pairs(comps) do
-            local kl = string.lower(k)
-            if kl:find("sack") or kl:find("invent") or kl:find("kantong") or kl:find("bag") then
-                sackId = v; break
-            end
-        end
-    end
-    if not sackId then return 0 end
-
-    -- Cari resource entity player
-    local resId = comps.ClientStateResource or comps.ClientState or comps.LocalPlayerResource or comps.PlayerResource
-    if not resId then
-        for k, v in pairs(comps) do
-            local kl = string.lower(k)
-            if kl:find("client") or kl:find("localplayer") or kl:find("player") then
-                resId = v; break
-            end
-        end
-    end
-    if not resId then return 0 end
-
-    local eChar = world:get_resource(resId)
-    if not eChar then return 0 end
-
-    local added = 0
-    pcall(function()
-        if not world:has(eChar, sackId) then
-            world:add(eChar, sackId)
-            world:set(eChar, sackId, { contents = {}, maxContents = 500 })
-        end
-
-        local sack = world:get(eChar, sackId)
-        if type(sack) ~= "table" then
-            sack = { contents = {}, maxContents = 500 }
-            world:set(eChar, sackId, sack)
-        end
-
-        sack.maxContents = math.max(tonumber(sack.maxContents) or 10, 999)
-        if type(sack.contents) ~= "table" then sack.contents = {} end
-
-        local contents = sack.contents
-
-        -- Deteksi format: array / dict / schema
-        local schema, isArray, hasEntries, dictNumber, dictTable = nil, true, false, false, false
-        for k, v in pairs(contents) do
-            hasEntries = true
-            if type(k) ~= "number" then isArray = false end
-            if type(v) == "table" then
-                dictTable = true
-                if not schema then schema = v end
-            elseif type(v) == "number" then
-                dictNumber = true
-            end
-        end
-        if not hasEntries then isArray = true end
-
-        local objIds = entry.sackIds or {"item"}
-
-        -- Kalau sudah ada stack item yang sama, tambah amount-nya
-        local stacked = false
-        if type(contents) == "table" then
-            for k, v in pairs(contents) do
-                if type(v) == "table" then
-                    local curId = v.ObjectId or v.Id or v.id or v.Name or v.name or v.Type
-                    if type(curId) == "string" and matches(curId, entry.keys) then
-                        for ak, av in pairs(v) do
-                            local akl = string.lower(ak)
-                            if akl:find("amount") or akl:find("count") or akl:find("quantity") or akl == "qty" then
-                                v[ak] = (tonumber(av) or 0) + count
-                                stacked = true
-                                added = count
-                                break
-                            end
-                        end
-                        if stacked then break end
-                    end
-                end
-            end
-        end
-
-        if not stacked then
-            local objId = objIds[1]
-
-            -- Kalau dict angka murni (contents[objId] = jumlah)
-            if dictNumber then
-                contents[objId] = (tonumber(contents[objId]) or 0) + count
-                added = count
-            else
-                local item = makeSackItem(schema, objId, count)
-                if isArray and not dictTable then
-                    table.insert(contents, item)
-                elseif dictTable then
-                    -- dict berisi table item: masukkan dengan key unik atau objId
-                    if contents[objId] == nil then
-                        contents[objId] = item
-                    else
-                        local foundSlot = false
-                        for k, v in pairs(contents) do
-                            if type(v) == "table" then
-                                local curId = v.ObjectId or v.Id or v.id or v.Name or v.name or v.Type
-                                if curId == objId then
-                                    local curAmt = v.Amount or v.Count or v.count or v.Quantity or 1
-                                    v.Amount = curAmt + count
-                                    foundSlot = true
-                                    break
-                                end
-                            end
-                        end
-                        if not foundSlot then
-                            contents[objId .. "_" .. tostring(os.clock())] = item
-                        end
-                    end
-                else
-                    -- kosong / campur: masukkan array
-                    table.insert(contents, item)
-                end
-                added = count
-            end
-        end
-
-        pcall(function() world:set(eChar, sackId, sack) end)
-        if ECS.Sync then pcall(ECS.Sync) end
-        if ECS.flush then pcall(ECS.flush) end
-        if ECS.ForceUpdate then pcall(ECS.ForceUpdate) end
-    end)
-
-    return added
+local function isOwnCharacterDescendant(obj, myChar)
+	if not obj or not myChar then return false end
+	if obj == myChar then return true end
+	local ok, res = pcall(function() return obj:IsDescendantOf(myChar) end)
+	return ok and res == true
 end
 
---========================================================
--- 2) TOOL PAKAI/MINUM (Backpack) untuk heal/weapon
---========================================================
-local function applyHeal(amount)
-    local char = getActiveChar()
-    local hum = char and char:FindFirstChildOfClass("Humanoid")
-    if not hum then return end
-    local realChar = Player.Character
-    local realHum = realChar and realChar:FindFirstChildOfClass("Humanoid")
-    local realTargets = {hum, realHum}
-    for _, h in ipairs(realTargets) do
-        if h and h.Health > 0 then
-            h.Health = math.min(h.MaxHealth, h.Health + (amount or 30))
-        end
-    end
+local function getSafeObjPos(obj)
+	if type(DRX.GetObjPos) == "function" then
+		local ok, pos = pcall(DRX.GetObjPos, obj)
+		if ok and typeof(pos) == "Vector3" then
+			return pos
+		end
+	end
+	if obj:IsA("BasePart") then
+		return obj.Position
+	end
+	if obj:IsA("Model") then
+		local ok, cf = pcall(function() return obj:GetPivot() end)
+		if ok and typeof(cf) == "CFrame" then
+			return cf.Position
+		end
+	end
+	return nil
 end
 
-local function tryFireConsumeRemote(displayName)
-    local folders = {RS, RS:FindFirstChild("Shared"), RS:FindFirstChild("Remotes")}
-    for _, root in ipairs(folders) do
-        if root then
-            for _, obj in ipairs(root:GetDescendants()) do
-                if obj:IsA("RemoteEvent") or obj:IsA("RemoteFunction") then
-                    local nm = string.lower(obj.Name)
-                    if nm:find("use") or nm:find("consume") or nm:find("action") or nm:find("item") or nm:find("eat") or nm:find("drink") then
-                        pcall(function()
-                            if obj:IsA("RemoteEvent") then
-                                obj:FireServer(displayName)
-                            else
-                                obj:InvokeServer(displayName)
-                            end
-                        end)
-                    end
-                end
-            end
-        end
-    end
+local function isSmallItem(obj)
+	if not obj or not obj.Parent then return false end
+	if obj:IsA("Tool") then return true end
+	if not (obj:IsA("Model") or obj:IsA("BasePart")) then return false end
+
+	if obj:FindFirstChildOfClass("Humanoid") then return false end
+	if obj:FindFirstChildOfClass("VehicleSeat") then return false end
+
+	if obj:IsA("BasePart") then
+		local maxDim = math.max(obj.Size.X, obj.Size.Y, obj.Size.Z)
+		return maxDim >= CONFIG.MinItemSize and maxDim <= CONFIG.MaxItemSize
+	end
+
+	local ok, _, size = pcall(function() return obj:GetBoundingBox() end)
+	if ok and typeof(size) == "Vector3" then
+		local maxDim = math.max(size.X, size.Y, size.Z)
+		return maxDim >= CONFIG.MinItemSize and maxDim <= CONFIG.MaxItemSize
+	end
+
+	return false
 end
 
-local function createUsableTool(entry, displayName)
-    local bp = Player:FindFirstChild("Backpack")
-    if not bp then return 0 end
+-- ═══════════════════════════════════════════════════════
+-- CARI SOURCE TEMPLATE
+-- ═══════════════════════════════════════════════════════
+local function findToolTemplate(keys)
+	local myChar = getPlayerCharAndHrp()
+	local backpack = LocalPlayer and LocalPlayer:FindFirstChild("Backpack")
+	local roots = { DRX.RS, backpack, myChar, workspace }
 
-    local tool = Instance.new("Tool")
-    tool.Name = displayName
-    tool.RequiresHandle = false
-    tool.CanBeDropped = false
-    if entry.kind == "heal" then
-        tool.ToolTip = "Minum / Pakai untuk sembuh"
-    elseif entry.kind == "weapon" then
-        tool.ToolTip = "Senjata"
-    end
-
-    local handle = Instance.new("Part")
-    handle.Name = "Handle"
-    handle.Size = Vector3.new(0.4, 0.4, 0.4)
-    handle.Transparency = 1
-    handle.CanCollide = false
-    handle.Massless = true
-    handle.Parent = tool
-
-    tool.Activated:Connect(function()
-        if entry.kind == "heal" then
-            applyHeal(entry.heal or 30)
-            tryFireConsumeRemote(displayName)
-        else
-            tryFireConsumeRemote(displayName)
-        end
-    end)
-
-    tool.Parent = bp
-    return 1
+	for _, root in ipairs(roots) do
+		if root then
+			local ok, list = pcall(function() return root:GetDescendants() end)
+			if ok and type(list) == "table" then
+				local limit = math.min(#list, CONFIG.MaxScanNodes)
+				for i = 1, limit do
+					local obj = list[i]
+					if typeof(obj) == "Instance" and obj:IsA("Tool") and matchesAnyKey(obj.Name, keys) then
+						return obj
+					end
+				end
+			end
+		end
+	end
+	return nil
 end
 
---========================================================
--- 3) FISIK / VISUAL FALLBACK
---========================================================
-local function findTemplateModel(entry)
-    local roots = {}
-    local rt = workspace:FindFirstChild("RuntimeItems")
-    if rt then table.insert(roots, rt) end
-    table.insert(roots, workspace)
+local function findPhysicalTemplate(keys)
+	local myChar, myHrp = getPlayerCharAndHrp()
+	local myPos = myHrp and myHrp.Position or Vector3.zero
 
-    for _, root in ipairs(roots) do
-        for _, obj in ipairs(root:GetDescendants()) do
-            if (obj:IsA("Model") or obj:IsA("BasePart")) and matches(obj.Name, entry.keys) then
-                if not obj:FindFirstChildOfClass("Humanoid") then
-                    local active = getActiveChar()
-                    if not (active and obj:IsDescendantOf(active)) then
-                        return obj
-                    end
-                end
-            end
-        end
-    end
-    return nil
+	local roots = {}
+	local rt = workspace:FindFirstChild("RuntimeItems")
+	if rt then table.insert(roots, rt) end
+	table.insert(roots, workspace)
+
+	for _, root in ipairs(roots) do
+		local ok, list = pcall(function() return root:GetDescendants() end)
+		if ok and type(list) == "table" then
+			local limit = math.min(#list, CONFIG.MaxScanNodes)
+			for i = 1, limit do
+				local obj = list[i]
+				if typeof(obj) == "Instance" and obj.Parent and not isOwnCharacterDescendant(obj, myChar) then
+					if (obj:IsA("Model") or obj:IsA("BasePart"))
+						and matchesAnyKey(obj.Name, keys)
+						and isSmallItem(obj) then
+						local pos = getSafeObjPos(obj)
+						if pos and (pos - myPos).Magnitude <= CONFIG.MaxSourceDist then
+							return obj
+						end
+					end
+				end
+			end
+		end
+	end
+	return nil
 end
 
-local function spawnPhysical(entry, displayName, count)
-    local template = findTemplateModel(entry)
-    if not template then return 0 end
+-- ═══════════════════════════════════════════════════════
+-- TEKNIK 1: ADD TO ECS SACK (jika tersedia)
+-- ═══════════════════════════════════════════════════════
+local function addItemToSack(displayName, count)
+	local ECS = DRX.ECS
+	if not ECS or not ECS.ready or not ECS.comps or not ECS.world then
+		return 0
+	end
 
-    local active = getActiveChar()
-    local hrp = active and active:FindFirstChild("HumanoidRootPart")
-    if not hrp then return 0 end
+	local formats = getSackFormats(displayName)
+	local added = 0
 
-    local parent = workspace:FindFirstChild("RuntimeItems") or workspace
-    local placed = 0
+	pcall(function()
+		local comps = ECS.comps
+		local world = ECS.world
+		if not comps.ClientStateResource or not comps.Sack then return end
 
-    for i = 1, count do
-        local clone = template:Clone()
-        local angle = (i / math.max(1, count)) * math.pi * 2
-        local offset = Vector3.new(math.cos(angle) * 2.2, 0, math.sin(angle) * 2.2)
-        local base = hrp.Position + hrp.CFrame.LookVector * 3 + offset
+		local eChar = world:get_resource(comps.ClientStateResource)
+		if not eChar then return end
 
-        local params = RaycastParams.new()
-        params.FilterType = Enum.RaycastFilterType.Blacklist
-        params.FilterDescendantsInstances = {active}
-        local ray = workspace:Raycast(base + Vector3.new(0, 8, 0), Vector3.new(0, -30, 0), params)
-        local y = ray and ray.Position.Y or (base.Y - 2)
-        local pos = Vector3.new(base.X, y + 0.4, base.Z)
+		if not world:has(eChar, comps.Sack) then
+			world:add(eChar, comps.Sack)
+			world:set(eChar, comps.Sack, { contents = {}, maxContents = 100 })
+		end
 
-        if clone:IsA("Model") then
-            pcall(function() clone:PivotTo(CFrame.new(pos)) end)
-        elseif clone:IsA("BasePart") then
-            pcall(function() clone.Position = pos end)
-        end
+		local sack = world:get(eChar, comps.Sack)
+		if type(sack) ~= "table" then return end
 
-        clone.Parent = parent
-        placed = placed + 1
+		sack.maxContents = math.max(tonumber(sack.maxContents) or 10, 100)
+		if type(sack.contents) ~= "table" then sack.contents = {} end
 
-        local prompt = clone:FindFirstChildWhichIsA("ProximityPrompt", true)
-        if prompt then
-            pcall(function()
-                prompt.Enabled = true
-                prompt.HoldDuration = 0
-                prompt.MaxActivationDistance = 20
-                prompt.RequiresLineOfSight = false
-            end)
-            task.delay(0.1, function()
-                pcall(function()
-                    prompt:InputHoldBegin()
-                    task.wait(0.05)
-                    prompt:InputHoldEnd()
-                end)
-            end)
-        end
-        task.wait(0.06)
-    end
+		local isArray = (#sack.contents > 0)
+		local schema = nil
+		for k, v in pairs(sack.contents) do
+			if type(k) == "number" then isArray = true end
+			if type(v) == "table" then
+				schema = v
+				break
+			end
+		end
 
-    return placed
+		local primaryId = formats[1] or string.lower(tostring(displayName)):gsub("%s+", "")
+		for i = 1, count do
+			local item = {}
+			if schema then
+				for k, v in pairs(schema) do
+					item[k] = v
+				end
+			end
+
+			local setObjId, setAmount = false, false
+			for k in pairs(item) do
+				local kl = string.lower(tostring(k))
+				if kl:find("id", 1, true) or kl:find("name", 1, true) or kl:find("type", 1, true) then
+					item[k] = primaryId
+					setObjId = true
+				elseif kl:find("amount", 1, true) or kl:find("count", 1, true) or kl:find("quantity", 1, true) or kl == "qty" then
+					item[k] = 1
+					setAmount = true
+				end
+			end
+
+			if not setObjId then item.ObjectId = primaryId end
+			if not setAmount then item.Amount = 1 end
+
+			if isArray then
+				table.insert(sack.contents, item)
+			else
+				sack.contents[primaryId .. "_" .. tostring(os.clock()) .. "_" .. i] = item
+			end
+			added += 1
+		end
+
+		pcall(function() world:set(eChar, comps.Sack, sack) end)
+	end)
+
+	return added
 end
 
---========================================================
--- MAIN API
---========================================================
+-- ═══════════════════════════════════════════════════════
+-- TEKNIK 2: CLONE TOOL KE BACKPACK
+-- ═══════════════════════════════════════════════════════
+local function cloneToolsToBackpack(keys, count)
+	local template = findToolTemplate(keys)
+	if not template then return 0 end
+
+	local myChar = getPlayerCharAndHrp()
+	local bp = (LocalPlayer and LocalPlayer:FindFirstChild("Backpack")) or myChar
+	if not bp then return 0 end
+
+	local cloned = 0
+	for _ = 1, count do
+		local okClone, clone = pcall(function() return template:Clone() end)
+		if okClone and clone then
+			if pcall(function() clone.Parent = bp end) then
+				cloned += 1
+			end
+		end
+	end
+	return cloned
+end
+
+-- ═══════════════════════════════════════════════════════
+-- TEKNIK 3: SPAWN FISIK DI LANTAI
+-- ═══════════════════════════════════════════════════════
+local function ensurePrompt(obj, displayName)
+	if not obj then return end
+	local existing = obj:FindFirstChildWhichIsA("ProximityPrompt", true)
+	if existing then
+		pcall(function()
+			existing.ObjectText = displayName
+			existing.ActionText = "Ambil"
+			existing.Enabled = true
+		end)
+		return
+	end
+
+	pcall(function()
+		local p = Instance.new("ProximityPrompt")
+		p.ObjectText = displayName
+		p.ActionText = "Ambil"
+		p.HoldDuration = 0
+		p.MaxActivationDistance = 12
+		p.RequiresLineOfSight = false
+		p.Parent = obj
+	end)
+end
+
+local function computeSpawnPos(index, origin, myChar)
+	local row = math.floor((index - 1) / CONFIG.PhysicalRowSize)
+	local col = (index - 1) % CONFIG.PhysicalRowSize
+
+	local offset = Vector3.new(
+		(col - (CONFIG.PhysicalRowSize - 1) / 2) * CONFIG.PhysicalSpacingX,
+		0,
+		CONFIG.PhysicalOffsetZ - row * CONFIG.PhysicalSpacingZ
+	)
+
+	local pos = origin.Position + offset
+
+	local params = RaycastParams.new()
+	if myChar then
+		params.FilterDescendantsInstances = { myChar }
+	end
+	params.FilterType = Enum.RaycastFilterType.Exclude
+
+	local hit = workspace:Raycast(
+		pos + Vector3.new(0, CONFIG.GroundRayHeight, 0),
+		Vector3.new(0, -CONFIG.GroundRayDepth, 0),
+		params
+	)
+	local groundY = hit and hit.Position.Y or (pos.Y - 2)
+
+	return Vector3.new(pos.X, groundY, pos.Z)
+end
+
+local function spawnPhysicalClones(template, displayName, count)
+	local myChar, myHrp = getPlayerCharAndHrp()
+	if not myChar or not myHrp then return 0 end
+
+	local origin = myHrp.CFrame
+	local parentTarget = workspace:FindFirstChild("RuntimeItems") or workspace
+	local placed = 0
+
+	for i = 1, count do
+		local okClone, clone = pcall(function() return template:Clone() end)
+		if okClone and clone then
+			local spawnPos = computeSpawnPos(i, origin, myChar)
+			local halfY = 0.75
+
+			if clone:IsA("Model") then
+				local okBox, _, size = pcall(function() return clone:GetBoundingBox() end)
+				if okBox and typeof(size) == "Vector3" then
+					halfY = size.Y * 0.5
+				end
+				pcall(function()
+					clone:PivotTo(CFrame.new(spawnPos + Vector3.new(0, halfY + 0.05, 0)))
+				end)
+			elseif clone:IsA("BasePart") then
+				halfY = clone.Size.Y * 0.5
+				pcall(function()
+					clone.CFrame = CFrame.new(spawnPos + Vector3.new(0, halfY + 0.05, 0))
+				end)
+			end
+
+			for _, desc in ipairs(clone:GetDescendants()) do
+				if desc:IsA("BasePart") then
+					pcall(function()
+						desc.Anchored = true
+						desc.CanCollide = false
+					end)
+				end
+			end
+
+			ensurePrompt(clone, displayName)
+			pcall(function()
+				clone:SetAttribute("DRXDupe", true)
+				clone:SetAttribute("DRXObjectId", displayName)
+				clone.Parent = parentTarget
+			end)
+			placed += 1
+		end
+	end
+
+	return placed
+end
+
+-- ═══════════════════════════════════════════════════════
+-- TEKNIK 4: FALLBACK — PART KOTAK
+-- ═══════════════════════════════════════════════════════
+local function spawnFallbackPart(displayName, count)
+	local myChar, myHrp = getPlayerCharAndHrp()
+	if not myChar or not myHrp then return 0 end
+
+	local origin = myHrp.CFrame
+	local parentTarget = workspace:FindFirstChild("RuntimeItems") or workspace
+	local placed = 0
+
+	local color = Color3.fromRGB(180, 120, 60)
+	local low = string.lower(tostring(displayName or ""))
+	if low:find("snake", 1, true) then color = Color3.fromRGB(80, 220, 140)
+	elseif low:find("bandage", 1, true) then color = Color3.fromRGB(240, 240, 240)
+	elseif low:find("coal", 1, true) then color = Color3.fromRGB(40, 40, 40)
+	elseif low:find("gold", 1, true) then color = Color3.fromRGB(255, 215, 0)
+	elseif low:find("dynamite", 1, true) then color = Color3.fromRGB(200, 50, 50)
+	elseif low:find("revolver", 1, true) or low:find("shotgun", 1, true) or low:find("rifle", 1, true) then
+		color = Color3.fromRGB(80, 80, 100)
+	end
+
+	for i = 1, count do
+		local spawnPos = computeSpawnPos(i, origin, myChar)
+
+		local part = Instance.new("Part")
+		part.Name = tostring(displayName)
+		part.Size = Vector3.new(1.4, 1.4, 1.4)
+		part.Position = spawnPos + Vector3.new(0, 0.75, 0)
+		part.Anchored = true
+		part.CanCollide = false
+		part.Color = color
+		part.Material = Enum.Material.SmoothPlastic
+		part:SetAttribute("DRXDupe", true)
+		part:SetAttribute("DRXObjectId", displayName)
+
+		ensurePrompt(part, displayName)
+		if pcall(function() part.Parent = parentTarget end) then
+			placed += 1
+		end
+	end
+
+	return placed
+end
+
+-- ═══════════════════════════════════════════════════════
+-- AUTO PICKUP UNTUK CLONE FISIK (via remote jika ada)
+-- ═══════════════════════════════════════════════════════
+local function tryPickupClones()
+	if not DRX.DragRemote and not DRX.PickupRemote and not DRX.ActivateRemote then
+		return
+	end
+	task.wait(0.2)
+
+	for _, obj in ipairs(workspace:GetDescendants()) do
+		if obj:GetAttribute("DRXDupe") then
+			if DRX.DragRemote then
+				pcall(function() DRX.DragRemote:FireServer(obj) end)
+			end
+			if DRX.PickupRemote then
+				pcall(function() DRX.PickupRemote:FireServer(obj) end)
+			end
+			if DRX.ActivateRemote then
+				pcall(function() DRX.ActivateRemote:FireServer(obj) end)
+			end
+		end
+	end
+end
+
+-- ═══════════════════════════════════════════════════════
+-- FUNGSI UTAMA — SpawnItemSmart
+-- ═══════════════════════════════════════════════════════
 function DRX.SpawnItemSmart(displayName, count)
-    count = math.clamp(tonumber(count) or CONFIG.DefaultCount, 1, CONFIG.MaxCount)
-    local entry = findEntry(displayName)
+	count = tonumber(count) or CONFIG.DefaultCount
+	count = math.clamp(math.floor(count), 1, CONFIG.MaxCount)
 
-    -- 1. Masukkan ke ECS Sack/Kantong (utama: biar muncul di bar bawah & bisa dijual)
-    local sackAdded = addToSack(entry, count)
+	if type(displayName) ~= "string" or displayName == "" then
+		log("displayName kosong atau tidak valid")
+		return 0, 0, 0
+	end
 
-    -- 2. Tool di Backpack hanya untuk heal/weapon (jangan masukkan coal/material ke backpack)
-    local toolAdded = 0
-    if entry.kind == "heal" or entry.kind == "weapon" then
-        toolAdded = createUsableTool(entry, displayName)
-    end
+	local keys = getItemKeys(displayName)
 
-    -- 3. Spawn model fisik di dekat pemain (opsional biar kelihatan muncul)
-    local placed = 0
-    if sackAdded == 0 then
-        placed = spawnPhysical(entry, displayName, math.min(count, 5))
-    end
+	local toolsAdded = 0
+	pcall(function()
+		toolsAdded = cloneToolsToBackpack(keys, count)
+	end)
 
-    if DRX.Notify then
-        if sackAdded > 0 then
-            DRX.Notify(string.format("📦 %s ×%d masuk Kantong%s", displayName, sackAdded,
-                toolAdded > 0 and " + Tool siap pakai" or ""))
-        elseif placed > 0 then
-            DRX.Notify(string.format("📦 %s ×%d muncul di dekatmu", displayName, placed))
-        else
-            DRX.Notify("❌ Gagal memberi " .. displayName .. " (ECS/model tidak ketemu)")
-        end
-    end
+	local physicalAdded = 0
+	local physTemplate = findPhysicalTemplate(keys)
+	if physTemplate then
+		pcall(function()
+			physicalAdded = spawnPhysicalClones(physTemplate, displayName, count)
+		end)
+	else
+		pcall(function()
+			physicalAdded = spawnFallbackPart(displayName, count)
+		end)
+	end
 
-    return toolAdded, placed, sackAdded
+	local sackAdded = 0
+	pcall(function()
+		sackAdded = addItemToSack(displayName, count)
+	end)
+
+	task.spawn(function()
+		pcall(tryPickupClones)
+	end)
+
+	local total = toolsAdded + physicalAdded + sackAdded
+	if DRX.Notify then
+		if total > 0 then
+			DRX.Notify(string.format("📦 %s → Backpack:%d Fisik:%d Sack:%d",
+				displayName, toolsAdded, physicalAdded, sackAdded))
+		else
+			DRX.Notify("⚠️ Gagal spawn " .. displayName)
+		end
+	end
+
+	log(string.format("SpawnItemSmart(%s, %d) → tools:%d fisik:%d sack:%d",
+		displayName, count, toolsAdded, physicalAdded, sackAdded))
+
+	return toolsAdded, physicalAdded, sackAdded
 end
 
-DRX.GiveItemToBackpack = function(name, count)
-    local e = findEntry(name)
-    return createUsableTool(e, name)
+-- ═══════════════════════════════════════════════════════
+-- HELPER EKSTERNAL
+-- ═══════════════════════════════════════════════════════
+DRX.FindItemTemplate = function(displayName)
+	local keys = getItemKeys(displayName)
+	return findToolTemplate(keys) or findPhysicalTemplate(keys)
 end
 
-print("[DRX][dupe] dupe.lua loaded — ECS Sack + Tool siap.")
+DRX.DupeToBackpack = function(displayName, count)
+	local keys = getItemKeys(displayName)
+	return cloneToolsToBackpack(keys, count or CONFIG.DefaultCount)
+end
+
+DRX.DupeToSack = function(displayName, count)
+	return addItemToSack(displayName, count or CONFIG.DefaultCount)
+end
+
+DRX.SpawnPhysicalItem = function(displayName, count)
+	local keys = getItemKeys(displayName)
+	local template = findPhysicalTemplate(keys)
+	if template then
+		return spawnPhysicalClones(template, displayName, count or CONFIG.DefaultCount)
+	end
+	return spawnFallbackPart(displayName, count or CONFIG.DefaultCount)
+end
+
+-- ═══════════════════════════════════════════════════════
+-- LOG AKHIR
+-- ═══════════════════════════════════════════════════════
+log("════════════════════════════════════════")
+log("  dupe.lua loaded")
+log("  ECS ready  : " .. tostring(DRX.ECS and DRX.ECS.ready))
+log("  DragRemote : " .. tostring(DRX.DragRemote ~= nil))
+log("  PickupRemote: " .. tostring(DRX.PickupRemote ~= nil))
+log("  SpawnItemSmart tersedia")
+log("════════════════════════════════════════")
+
+print("[DRX][dupe] features/dupe.lua loaded.")
