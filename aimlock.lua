@@ -25,10 +25,10 @@ local CONFIG = {
 	UnlockFovDegrees = 96,          -- batas sudut lebih longgar untuk target yang sedang terkunci
 	PreferFrontConeDegrees = 34,    -- prioritas kuat untuk musuh yang ada di depan layar
 	TargetStickTime = 0.25,         -- toleransi waktu (detik) mempertahankan target yang baru saja terkunci
-	Smoothness = 0.88,              -- 0.85 - 0.93: halus & minim getar saat lock kepala
-	MaxTurnSpeedDegPerSec = 200,    -- kecepatan putar halus agar langsung menyesuaikan ke kepala tanpa getar
+	Smoothness = 0.91,              -- 0.88 - 0.95: sangat halus & minim getar saat layar digeser/diputar
+	MaxTurnSpeedDegPerSec = 155,    -- batas kecepatan putar agar transisi mulus tanpa getar
 	HeadVerticalOffset = 0.16,      -- penyesuaian vertikal halus ke area kepala (stud)
-	DeadzoneDegrees = 0.30,         -- ambang sudut agar titik lock stabil di kepala tanpa bergetar
+	DeadzoneDegrees = 0.45,         -- ambang sudut agar titik lock stabil di kepala tanpa bergetar
 
 	RequireGunEquipped = true,      -- aktif saat memegang senjata tembakan
 	TrackTargetOnScreen = true,     -- titik merah mengikuti posisi kepala target yang terkunci
@@ -74,7 +74,8 @@ local Runtime = {
 	charAddedConn = nil,
 	inputConn = nil,
 	lastManualLookTime = 0,
-	manualLookHoldSec = 0.06,       -- jeda singkat agar arah tetap langsung menyesuaikan ke kepala
+	manualLookHoldSec = 0.16,       -- jeda cukup saat layar digeser/diputar agar tidak saling tarik
+	smoothedLook = nil,
 }
 
 -- ═══════════════════════════════════════════════════════
@@ -382,8 +383,8 @@ local function updateRedDot(target)
 			local vp = workspace.CurrentCamera and workspace.CurrentCamera.ViewportSize or Vector2.zero
 			local px = curPos.X.Scale * vp.X + curPos.X.Offset
 			local py = curPos.Y.Scale * vp.Y + curPos.Y.Offset
-			local nextX = px + (targetX - px) * 0.55
-			local nextY = py + (targetY - py) * 0.55
+			local nextX = px + (targetX - px) * 0.45
+			local nextY = py + (targetY - py) * 0.45
 			Runtime.crosshairDot.Position = UDim2.fromOffset(nextX, nextY)
 			return
 		end
@@ -422,6 +423,7 @@ local function aimlockStep(dt)
 
 	if not hasEquippedGun() then
 		Runtime.lockedChar = nil
+		Runtime.smoothedLook = nil
 		updateRedDot(nil)
 		Runtime.lastTargetName = ""
 		return
@@ -431,13 +433,16 @@ local function aimlockStep(dt)
 	updateRedDot(target)
 
 	if not target or not target.aimPos then
+		Runtime.smoothedLook = nil
 		Runtime.lastTargetName = ""
 		return
 	end
 
 	Runtime.lastTargetName = target.name
 
+	-- Jika pengguna sedang menggeser atau memutar layar, sinkronkan arah halus tanpa menarik balik paksa
 	if (os.clock() - Runtime.lastManualLookTime) < Runtime.manualLookHoldSec then
+		Runtime.smoothedLook = cam.CFrame.LookVector
 		return
 	end
 
@@ -453,22 +458,25 @@ local function aimlockStep(dt)
 		and buildLevelLookCFrame(camPos, targetPos)
 		or CFrame.lookAt(camPos, targetPos, Vector3.yAxis)
 
-	local currentLook = cam.CFrame.LookVector
+	local currentLook = Runtime.smoothedLook or cam.CFrame.LookVector
 	local desiredLook = desired.LookVector
 	local angleBetween = math.acos(math.clamp(currentLook:Dot(desiredLook), -1, 1))
 
 	if angleBetween <= math.rad(CONFIG.DeadzoneDegrees) then
+		Runtime.smoothedLook = desiredLook
 		return
 	end
 
 	local maxAngleStep = math.rad(CONFIG.MaxTurnSpeedDegPerSec) * safeDt
-	local smoothFactor = math.clamp(1 - CONFIG.Smoothness, 0.025, 0.55)
-	local alpha = math.clamp(smoothFactor * (safeDt * 16.5), 0.018, 0.25)
+	local smoothFactor = math.clamp(1 - CONFIG.Smoothness, 0.015, 0.35)
+	local alpha = math.clamp(smoothFactor * (safeDt * 12), 0.012, 0.16)
 	local stepT = math.min(alpha, maxAngleStep / math.max(angleBetween, 0.0001))
 
 	local blendedLook = currentLook:Lerp(desiredLook, math.clamp(stepT, 0, 1))
 	if blendedLook.Magnitude > 0.0001 then
-		cam.CFrame = CFrame.lookAt(camPos, camPos + blendedLook.Unit, Vector3.yAxis)
+		local finalLook = blendedLook.Unit
+		Runtime.smoothedLook = finalLook
+		cam.CFrame = CFrame.lookAt(camPos, camPos + finalLook, Vector3.yAxis)
 	end
 end
 
@@ -481,6 +489,7 @@ local function activate()
 	Runtime.lastNpcScan = 0
 	Runtime.lockedChar = nil
 	Runtime.lastLockedTime = 0
+	Runtime.smoothedLook = nil
 
 	createCrosshair()
 
@@ -489,7 +498,7 @@ local function activate()
 			if not Runtime.on then return end
 			if input.UserInputType == Enum.UserInputType.Touch
 				or input.UserInputType == Enum.UserInputType.MouseMovement then
-				if math.abs(input.Delta.X) > 3.5 or math.abs(input.Delta.Y) > 3.5 then
+				if math.abs(input.Delta.X) > 1.0 or math.abs(input.Delta.Y) > 1.0 then
 					Runtime.lastManualLookTime = os.clock()
 				end
 			end
@@ -500,6 +509,7 @@ local function activate()
 		Runtime.charAddedConn = LocalPlayer.CharacterAdded:Connect(function()
 			Runtime.lockedChar = nil
 			Runtime.lastLockedTime = 0
+			Runtime.smoothedLook = nil
 			task.wait(0.2)
 		end)
 	end
@@ -524,6 +534,7 @@ local function deactivate()
 	Runtime.on = false
 	Runtime.lockedChar = nil
 	Runtime.lastLockedTime = 0
+	Runtime.smoothedLook = nil
 
 	pcall(function()
 		RunService:UnbindFromRenderStep(Runtime.renderBindName)
