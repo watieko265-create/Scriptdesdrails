@@ -1,6 +1,6 @@
 --========================================================
 -- features/aimlock.lua | DRX HUB V5.0
--- Fitur: Aimlock Kepala — aktif saat megang senjata + titik merah bidikan
+-- Fitur: Aimlock Senjata — titik merah + lock halus tanpa miring/jitter
 -- ToggleKey: "AimLock" (sesuai ui.lua)
 --========================================================
 
@@ -21,13 +21,14 @@ local LocalPlayer = DRX.Player or Players.LocalPlayer
 -- ═══════════════════════════════════════════════════════
 local CONFIG = {
 	MaxRange = 350,                 -- radius deteksi target (stud)
-	Smoothness = 0.22,              -- 0 = instant, makin besar makin halus (0.15 - 0.35 disarankan)
-	RequireGunEquipped = true,      -- true = hanya aktif saat memegang Tool senjata tembakan
-	TrackTargetOnScreen = true,     -- true = titik merah mengikuti posisi kepala target di layar
+	Smoothness = 0.28,              -- 0 = lebih cepat, makin besar makin halus (0.20 - 0.40 disarankan)
+	RequireGunEquipped = true,      -- true = aktif saat memegang senjata tembakan
+	TrackTargetOnScreen = true,     -- titik merah mengikuti posisi kepala target di layar
+	KeepLevelHorizon = true,        -- cegah kamera miring ke samping
 
-	-- Kata kunci nama/tipe Tool senjata tembakan
+	-- Kata kunci senjata tembakan (termasuk Pistol revolver)
 	GunKeywords = {
-		"gun", "revolver", "shotgun", "rifle", "pistol", "sniper", "carbine",
+		"gun", "revolver", "pistol", "shotgun", "rifle", "sniper", "carbine",
 		"smg", "ar", "musket", "blaster", "launcher", "ammo", "firearm",
 	},
 
@@ -37,18 +38,18 @@ local CONFIG = {
 	CrosshairIdleColor = Color3.fromRGB(190, 60, 60),
 	CrosshairOutline = Color3.fromRGB(255, 255, 255),
 
-	FaceEnemy = true,               -- putar karakter menghadap target saat lock
-	LockMouseCenter = false,        -- biarkan false agar layar tidak geser-geser / bergetar
+	FaceEnemy = false,              -- biarkan false di mobile agar tidak bentrok dengan gerakan/bidik
+	LockMouseCenter = false,        -- harus false agar layar tidak getar / geser sendiri
 	TargetPriority = "distance",    -- "distance" atau "nearest-to-cursor"
-	IgnoreTeam = true,              -- skip pemain satu tim
-	IgnoreDead = true,              -- skip target mati
-	IgnoreNPC = false,              -- false = ikut lock ke NPC musuh
-	FilterFriendlyNPC = true,       -- skip NPC ramah seperti Banker / Shopkeeper / Villager
+	IgnoreTeam = true,
+	IgnoreDead = true,
+	IgnoreNPC = false,
+	FilterFriendlyNPC = true,
 	FriendlyNpcKeywords = {
 		"banker", "shop", "merchant", "vendor", "villager", "civilian", "npc_friend", "friendly",
 	},
-	NpcScanInterval = 0.35,         -- jeda scan NPC (detik) agar tidak lag
-	MaxScanNodes = 4000,            -- batas node scan agar tidak freeze di map besar
+	NpcScanInterval = 0.4,
+	MaxScanNodes = 4000,
 }
 
 -- ═══════════════════════════════════════════════════════
@@ -63,12 +64,11 @@ local Runtime = {
 	cachedNpcs = {},
 	lastNpcScan = 0,
 	savedAutoRotate = nil,
-	savedMouseBehavior = nil,
 	charAddedConn = nil,
 }
 
 -- ═══════════════════════════════════════════════════════
--- HELPER — Karakter & Senjata Tembakan
+-- HELPER — KARAKTER & SENJATA TEMBAKAN
 -- ═══════════════════════════════════════════════════════
 local function getMyChar()
 	local c = LocalPlayer and LocalPlayer.Character
@@ -81,7 +81,6 @@ end
 local function isGunTool(tool)
 	if not tool or not tool:IsA("Tool") then return false end
 
-	-- Jika punya atribut/nilai ammo atau tipe senjata, anggap senjata tembakan
 	if tool:GetAttribute("Ammo") ~= nil or tool:GetAttribute("MaxAmmo") ~= nil or tool:GetAttribute("Clip") ~= nil then
 		return true
 	end
@@ -122,7 +121,7 @@ local function hasEquippedGun()
 end
 
 -- ═══════════════════════════════════════════════════════
--- HELPER — Cari Target Entity Jahat
+-- HELPER — CARI TARGET ENTITY JAHAT
 -- ═══════════════════════════════════════════════════════
 local function isSameTeam(player)
 	if not CONFIG.IgnoreTeam or not LocalPlayer then return false end
@@ -200,10 +199,6 @@ local function refreshNpcCache(myChar)
 end
 
 local function getCursorScreenPos(cam)
-	if CONFIG.LockMouseCenter then
-		local vp = cam.ViewportSize
-		return Vector2.new(vp.X * 0.5, vp.Y * 0.5)
-	end
 	local loc = UIS:GetMouseLocation()
 	return Vector2.new(loc.X, loc.Y)
 end
@@ -342,8 +337,22 @@ local function updateRedDot(cam, target)
 end
 
 -- ═══════════════════════════════════════════════════════
--- HELPER — Rotasi Karakter Tanpa Bentrok AutoRotate
+-- HELPER — ARAH KAMERA TEGAK (ANTI-MIRING)
 -- ═══════════════════════════════════════════════════════
+local function buildLevelLookCFrame(camPos, targetPos)
+	local flatDir = Vector3.new(targetPos.X - camPos.X, 0, targetPos.Z - camPos.Z)
+	if flatDir.Magnitude < 0.001 then
+		return CFrame.lookAt(camPos, targetPos, Vector3.yAxis)
+	end
+
+	local yawCF = CFrame.lookAt(Vector3.zero, flatDir.Unit, Vector3.yAxis)
+	local horizDist = flatDir.Magnitude
+	local dy = targetPos.Y - camPos.Y
+	local pitch = math.clamp(math.atan2(dy, math.max(0.001, horizDist)), math.rad(-80), math.rad(80))
+
+	return CFrame.new(camPos) * yawCF * CFrame.Angles(pitch, 0, 0)
+end
+
 local function syncAutoRotate(hum, lockFacing)
 	if not hum then return end
 	if lockFacing then
@@ -360,7 +369,7 @@ local function syncAutoRotate(hum, lockFacing)
 end
 
 -- ═══════════════════════════════════════════════════════
--- CORE AIMLOCK (dipanggil tiap frame via BindToRenderStep)
+-- CORE AIMLOCK
 -- ═══════════════════════════════════════════════════════
 local function aimlockStep(dt)
 	if not Runtime.on then return end
@@ -384,19 +393,22 @@ local function aimlockStep(dt)
 		local camPos = cam.CFrame.Position
 		local targetPos = target.head.Position
 
-		if (targetPos - camPos).Magnitude > 0.05 then
-			local desired = CFrame.lookAt(camPos, targetPos)
+		if (targetPos - camPos).Magnitude > 0.1 then
+			local desired = CONFIG.KeepLevelHorizon
+				and buildLevelLookCFrame(camPos, targetPos)
+				or CFrame.lookAt(camPos, targetPos, Vector3.yAxis)
+
 			local responsiveness = math.clamp(1 - CONFIG.Smoothness, 0.05, 1)
-			local alpha = 1 - math.exp(-responsiveness * 18 * math.clamp(dt or (1 / 60), 0.001, 0.05))
+			local alpha = 1 - math.exp(-responsiveness * 14 * math.clamp(dt or (1 / 60), 0.001, 0.05))
 			cam.CFrame = cam.CFrame:Lerp(desired, math.clamp(alpha, 0, 1))
 		end
 
 		if CONFIG.FaceEnemy and myHrp then
 			syncAutoRotate(myHum, true)
 			local lookPos = Vector3.new(targetPos.X, myHrp.Position.Y, targetPos.Z)
-			if (lookPos - myHrp.Position).Magnitude > 0.25 then
-				local desiredHrp = CFrame.lookAt(myHrp.Position, lookPos)
-				myHrp.CFrame = myHrp.CFrame:Lerp(desiredHrp, 0.35)
+			if (lookPos - myHrp.Position).Magnitude > 0.35 then
+				local desiredHrp = CFrame.lookAt(myHrp.Position, lookPos, Vector3.yAxis)
+				myHrp.CFrame = myHrp.CFrame:Lerp(desiredHrp, 0.25)
 			end
 		else
 			syncAutoRotate(myHum, false)
@@ -406,14 +418,6 @@ local function aimlockStep(dt)
 	else
 		syncAutoRotate(myHum, false)
 		Runtime.lastTargetName = ""
-	end
-
-	if CONFIG.LockMouseCenter then
-		pcall(function()
-			if UIS.MouseBehavior ~= Enum.MouseBehavior.LockCenter then
-				UIS.MouseBehavior = Enum.MouseBehavior.LockCenter
-			end
-		end)
 	end
 end
 
@@ -426,13 +430,6 @@ local function activate()
 	Runtime.lastNpcScan = 0
 
 	createCrosshair()
-
-	if CONFIG.LockMouseCenter then
-		pcall(function()
-			Runtime.savedMouseBehavior = UIS.MouseBehavior
-			UIS.MouseBehavior = Enum.MouseBehavior.LockCenter
-		end)
-	end
 
 	if LocalPlayer and not Runtime.charAddedConn then
 		Runtime.charAddedConn = LocalPlayer.CharacterAdded:Connect(function(newChar)
@@ -479,13 +476,6 @@ local function deactivate()
 	syncAutoRotate(myHum, false)
 
 	destroyCrosshair()
-
-	if CONFIG.LockMouseCenter or Runtime.savedMouseBehavior then
-		pcall(function()
-			UIS.MouseBehavior = Runtime.savedMouseBehavior or Enum.MouseBehavior.Default
-		end)
-		Runtime.savedMouseBehavior = nil
-	end
 
 	local cam = workspace.CurrentCamera
 	if cam then
