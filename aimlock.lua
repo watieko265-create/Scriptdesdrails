@@ -1,5 +1,5 @@
 --========================================================
--- features/aimlock.lua | DRX HUB V5.4
+-- features/aimlock.lua | DRX HUB V5.5
 -- Fitur: Aimlock Senjata — titik merah di target depan + lock kepala halus anti-getar
 -- ToggleKey: "AimLock" (sesuai ui.lua)
 --========================================================
@@ -63,7 +63,9 @@ local Runtime = {
 	aimPoint = nil,    -- titik bidik yang dihaluskan
 	aimChar = nil,
 	aimVelocity = Vector3.zero,
-	label = nil,
+	aimError = Vector3.zero,
+	lookTouches = {},
+	panel = nil,
 	reported = {},      -- nama NPC yang tidak dikenali (dicetak sekali)
 	npcs = {},          -- [Humanoid] = Model
 	conns = {},
@@ -286,6 +288,116 @@ local function destroyCrosshair()
 	end
 end
 
+-- ═══════════════════════════════════════════════════════
+-- PANEL STATUS
+-- ═══════════════════════════════════════════════════════
+local COLOR_LOCK   = Color3.fromRGB(255, 70, 70)
+local COLOR_IGNORE = Color3.fromRGB(255, 180, 50)
+local COLOR_SEARCH = Color3.fromRGB(80, 160, 255)
+
+local function new(class, props, parent)
+	local obj = Instance.new(class)
+	for key, value in pairs(props) do obj[key] = value end
+	obj.Parent = parent
+	return obj
+end
+
+local function createPanel(gui)
+	local frame = new("Frame", {
+		AnchorPoint = Vector2.new(0.5, 0),
+		Position = UDim2.fromScale(0.5, 0.19),
+		Size = UDim2.fromOffset(230, 48),
+		BackgroundColor3 = Color3.fromRGB(14, 20, 40),
+		BackgroundTransparency = 0.15,
+		BorderSizePixel = 0,
+	}, gui)
+	new("UICorner", { CornerRadius = UDim.new(0, 12) }, frame)
+	local stroke = new("UIStroke", { Thickness = 1.5, Color = COLOR_SEARCH }, frame)
+
+	local icon = new("Frame", {
+		Position = UDim2.fromOffset(12, 13),
+		Size = UDim2.fromOffset(10, 10),
+		BorderSizePixel = 0,
+	}, frame)
+	new("UICorner", { CornerRadius = UDim.new(1, 0) }, icon)
+
+	local function text(x, y, w, size, font, align)
+		return new("TextLabel", {
+			BackgroundTransparency = 1,
+			Position = UDim2.fromOffset(x, y),
+			Size = UDim2.fromOffset(w, 16),
+			Font = font,
+			TextSize = size,
+			TextColor3 = Color3.new(1, 1, 1),
+			TextXAlignment = align or Enum.TextXAlignment.Left,
+			TextTruncate = Enum.TextTruncate.AtEnd,
+		}, frame)
+	end
+
+	local title = text(30, 10, 120, 11, Enum.Font.GothamBold)
+	local info = text(150, 10, 68, 11, Enum.Font.Gotham, Enum.TextXAlignment.Right)
+	local name = text(12, 25, 206, 13, Enum.Font.GothamMedium)
+
+	local barBack = new("Frame", {
+		Position = UDim2.new(0, 12, 1, -5),
+		Size = UDim2.new(1, -24, 0, 3),
+		BackgroundColor3 = Color3.fromRGB(60, 65, 85),
+		BorderSizePixel = 0,
+	}, frame)
+	local bar = new("Frame", { BorderSizePixel = 0, Size = UDim2.fromScale(0, 1) }, barBack)
+
+	return { frame = frame, stroke = stroke, icon = icon, title = title,
+		info = info, name = name, barBack = barBack, bar = bar }
+end
+
+local function findIgnored()
+	local _, root = getMyChar()
+	if not root then return nil end
+	local name, best = nil, CONFIG.MaxRange
+	for hum, model in pairs(Runtime.npcs) do
+		local part = model:FindFirstChild("HumanoidRootPart")
+		if part and hum.Health > 0 and not isValidTarget(model, hum)
+			and not Players:GetPlayerFromCharacter(model) then
+			local d = (part.Position - root.Position).Magnitude
+			if d < best then name, best = model.Name, d end
+		end
+	end
+	return name
+end
+
+local function updatePanel(gui, target)
+	local p = Runtime.panel
+	if not p or p.frame.Parent ~= gui then
+		p = createPanel(gui)
+		Runtime.panel = p
+	end
+
+	local color, title, name, info, health
+	if target then
+		color, title, name = COLOR_LOCK, "TERKUNCI", target.name
+		info = string.format("%d stud", math.floor(target.dist + 0.5))
+		health = math.clamp(target.hum.Health / math.max(target.hum.MaxHealth, 1), 0, 1)
+	else
+		local ignored = findIgnored()
+		if ignored then
+			color, title, name = COLOR_IGNORE, "DIABAIKAN", ignored
+		else
+			color, title, name = COLOR_SEARCH, "MENCARI TARGET", "Belum ada musuh dekat"
+		end
+		info = "V5.5"
+	end
+
+	p.stroke.Color = color
+	p.icon.BackgroundColor3 = color
+	p.title.TextColor3 = color
+	p.title.Text = title
+	p.name.Text = name
+	p.info.Text = info
+	p.barBack.Visible = health ~= nil
+	p.bar.BackgroundColor3 = color
+	p.bar.Size = UDim2.fromScale(health or 0, 1)
+end
+
 -- Jalan setelah kamera ketiga memundurkan tampilan, jadi posisi titik pas
 local function updateRedDot()
 	local gui, dot = Runtime.crosshairGui, Runtime.crosshairDot
@@ -294,35 +406,7 @@ local function updateRedDot()
 
 	gui.Enabled = hasEquippedGun()
 	local target = Runtime.target
-	local label = Runtime.label
-	if not label or label.Parent ~= gui then
-		label = Instance.new("TextLabel")
-		label.BackgroundTransparency = 1
-		label.AnchorPoint = Vector2.new(0.5, 0)
-		label.Position = UDim2.fromScale(0.5, 0.18)
-		label.Size = UDim2.fromOffset(360, 20)
-		label.TextColor3 = Color3.new(1, 1, 1)
-		label.TextStrokeTransparency = 0.3
-		label.TextSize = 14
-		label.Parent = gui
-		Runtime.label = label
-	end
-	if target then
-		label.Text = "V5.4 | Lock: " .. target.name
-	else
-		-- tampilkan nama NPC terdekat yang tidak masuk daftar musuh
-		local _, root = getMyChar()
-		local name, best = nil, CONFIG.MaxRange
-		for hum, model in pairs(Runtime.npcs) do
-			local part = model:FindFirstChild("HumanoidRootPart")
-			if root and part and hum.Health > 0 and not isValidTarget(model, hum)
-				and not Players:GetPlayerFromCharacter(model) then
-				local d = (part.Position - root.Position).Magnitude
-				if d < best then name, best = model.Name, d end
-			end
-		end
-		label.Text = name and ("V5.4 | Diabaikan: " .. name) or "V5.4 | Cari target"
-	end
+	updatePanel(gui, target)
 	if target and target.head and target.head.Parent then
 		local pos, onScreen = cam:WorldToViewportPoint(target.head.Position)
 		if onScreen then
@@ -363,22 +447,24 @@ local function aimlockStep(dt)
 
 	local camPos = cam.CFrame.Position
 	if Runtime.aimChar ~= target.char then
-		-- mulai dari arah pandang sekarang, lalu naik halus ke kepala
+		-- selisih antara arah pandang sekarang dan kepala target
 		local from = camPos + cam.CFrame.LookVector * (target.aimPos - camPos).Magnitude
 		if Runtime.aimPoint then from = Runtime.aimPoint end
-		Runtime.aimPoint = from
+		Runtime.aimError = from - target.aimPos
+		Runtime.aimVelocity = Vector3.zero
 		Runtime.aimChar = target.char
 	end
 
-	-- yang dihaluskan titiknya, jadi lari/lompat tidak membuat bidikan ketinggalan
-	-- pegas teredam: mulai lembut, cepat di tengah, berhenti lembut tanpa mantul
+	-- pegas teredam pada selisihnya: naik halus, lalu nempel pas di kepala
+	-- walaupun target bergerak
 	local omega = 2 / CONFIG.SmoothTime
 	local x = omega * dt
 	local decay = 1 / (1 + x + 0.48 * x * x + 0.235 * x * x * x)
-	local change = Runtime.aimPoint - target.aimPos
-	local temp = (Runtime.aimVelocity + change * omega) * dt
+	local temp = (Runtime.aimVelocity + Runtime.aimError * omega) * dt
 	Runtime.aimVelocity = (Runtime.aimVelocity - temp * omega) * decay
-	Runtime.aimPoint = target.aimPos + (change + temp) * decay
+	Runtime.aimError = (Runtime.aimError + temp) * decay
+	Runtime.aimPoint = target.aimPos + Runtime.aimError
+
 	cam.CFrame = CFrame.lookAt(camPos, Runtime.aimPoint, Vector3.yAxis)
 end
 
@@ -398,23 +484,30 @@ local function activate()
 	for _, obj in ipairs(workspace:GetDescendants()) do addNpc(obj) end
 	table.insert(Runtime.conns, workspace.DescendantAdded:Connect(addNpc))
 
-	table.insert(Runtime.conns, UIS.InputChanged:Connect(function(input)
+	-- hanya geseran layar yang menjeda aim, tombol tembak/lompat tidak
+	Runtime.lookTouches = {}
+	table.insert(Runtime.conns, UIS.InputBegan:Connect(function(input, processed)
 		local cam = workspace.CurrentCamera
-		if not cam then return end
-		local isTouch = input.UserInputType == Enum.UserInputType.Touch
-		-- jempol di joystick (sisi kiri) tidak menjeda aim
-		if isTouch and input.Position.X < cam.ViewportSize.X * 0.4 then return end
-		if isTouch or input.UserInputType == Enum.UserInputType.MouseMovement then
-			if math.abs(input.Delta.X) > 2.5 or math.abs(input.Delta.Y) > 2.5 then
-				Runtime.lastManualLookTime = os.clock()
-			end
+		if not cam or processed or input.UserInputType ~= Enum.UserInputType.Touch then return end
+		if input.Position.X >= cam.ViewportSize.X * 0.4 then
+			Runtime.lookTouches[input] = true
+		end
+	end))
+	table.insert(Runtime.conns, UIS.InputEnded:Connect(function(input)
+		Runtime.lookTouches[input] = nil
+	end))
+	table.insert(Runtime.conns, UIS.InputChanged:Connect(function(input)
+		local isSwipe = Runtime.lookTouches[input]
+		local isMouse = input.UserInputType == Enum.UserInputType.MouseMovement
+		if (isSwipe or isMouse) and (math.abs(input.Delta.X) > 2.5 or math.abs(input.Delta.Y) > 2.5) then
+			Runtime.lastManualLookTime = os.clock()
 		end
 	end))
 
 	RunService:BindToRenderStep(Runtime.renderBindName, Enum.RenderPriority.Last.Value, aimlockStep)
 	RunService:BindToRenderStep(Runtime.dotBindName, Enum.RenderPriority.Last.Value + 2, updateRedDot)
 
-	if DRX.Notify then DRX.Notify("🎯 Aimlock V5.4 ON") end
+	if DRX.Notify then DRX.Notify("🎯 Aimlock V5.5 ON") end
 	return true
 end
 
