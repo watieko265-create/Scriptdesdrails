@@ -1,314 +1,388 @@
 --========================================================
--- sunshield.lua | DRX HUB V5.0 — SPLIT BODY GOD MODE
--- Tubuh asli di rumah/safe (server detek di rumah)
--- Shadow Body (clone lokal) kebal dikontrol di luar
+-- features/sunshield.lua | DRX HUB V5.0
+-- Fitur: Sun Shield Vampir — auto-heal + spawn/dupe heal items + anti-sun helper
+-- ToggleKey: "SunShield" (sesuai ui.lua)
 --========================================================
 
-local Players = game:GetService("Players")
-local RunService = game:GetService("RunService")
-local UIS = game:GetService("UserInputService")
-
 local DRX = _G.DRX
-if not DRX then return warn("[DRX][sunshield] hub belum siap") end
+if not DRX then
+	warn("[DRX][sunshield] core.lua belum di-load.")
+	return
+end
 
-local Player = DRX.Player or Players.LocalPlayer
-DRX.ToggleHandlers = DRX.ToggleHandlers or {}
+local Players = game:GetService("Players")
+local ReplicatedStorage = game:GetService("ReplicatedStorage")
+local LocalPlayer = DRX.Player or Players.LocalPlayer
 
+-- ═══════════════════════════════════════════════════════
+-- KONFIGURASI
+-- ═══════════════════════════════════════════════════════
 local CONFIG = {
-    MaxHealthTarget = 10000000,
-    CloneWalkSpeed = 60,
-    CloneJumpPower = 95,
-    SafeKeywords = {"safe","bank","home","rumah","base","spawn","train","kereta","cabin","room"},
+	RequireVampireClass = false,       -- set true jika ingin membatasi ke class Vampir saja
+	VampireKeywords = { "vampire", "vampyr", "blood", "nosferatu" },
+
+	-- Pengaturan item yang ingin di-spawn / di-dupe saat toggle ON
+	SpawnOnActivate = {
+		{ name = "Snake Oil", count = 10 },
+		{ name = "Bandage",   count = 10 },
+	},
+	SpawnDelay = 0.12,
+	TryRemoteSpawnFallback = true,     -- coba cari remote spawn/give/dupe jika SpawnItemSmart kosong
+
+	-- Pengaturan Auto-Heal agar darah tidak mudah turun
+	AutoHealEnabled = true,
+	AutoHealThreshold = 0.95,          -- pakai item heal jika HP di bawah 95%
+	HealCooldown = 0.25,               -- jeda antar pakai item heal (detik)
+	HealKeywords = {
+		"snake", "oil", "bandage", "medkit", "blood", "potion", "heal",
+	},
+
+	-- Anti-sun / stabilitas karakter tanpa mengunci gerakan
+	KeepHealthFullClient = true,
+	MaxHealthTarget = 100000,
+	LoopInterval = 0.08,
 }
 
+-- ═══════════════════════════════════════════════════════
+-- STATE
+-- ═══════════════════════════════════════════════════════
 local Runtime = {
-    on = false,
-    realChar = nil,
-    realHRP = nil,
-    realHum = nil,
-    clone = nil,
-    cloneHRP = nil,
-    cloneHum = nil,
-    homeCF = nil,
-    conns = {},
-    hbConn = nil,
+	on = false,
+	thread = nil,
+	charConn = nil,
+	lastHealAttempt = 0,
+	busyHealing = false,
 }
 
-local function getRealParts()
-    local c = Player.Character
-    if not c then return nil end
-    return c, c:FindFirstChild("HumanoidRootPart"), c:FindFirstChildOfClass("Humanoid")
+-- ═══════════════════════════════════════════════════════
+-- HELPER — KARAKTER & CLASS VAMPIR
+-- ═══════════════════════════════════════════════════════
+local function getChar()
+	if DRX.GetChar then
+		local c, hrp, hum = DRX.GetChar()
+		return c, hrp, hum
+	end
+	local c = LocalPlayer and LocalPlayer.Character
+	if c then
+		return c, c:FindFirstChild("HumanoidRootPart"), c:FindFirstChildOfClass("Humanoid")
+	end
+	return nil, nil, nil
 end
 
--- Cari lokasi aman / rumah / bank
-local function findHomeCF()
-    local char, hrp = getRealParts()
-    local bestCF, bestDist = nil, math.huge
-    local myPos = hrp and hrp.Position or Vector3.zero
-
-    for _, obj in ipairs(workspace:GetDescendants()) do
-        if obj:IsA("BasePart") or obj:IsA("Model") then
-            local nm = string.lower(obj.Name or "")
-            for _, kw in ipairs(CONFIG.SafeKeywords) do
-                if nm:find(kw, 1, true) then
-                    local cf
-                    if obj:IsA("Model") then
-                        local ok, pivot = pcall(function() return obj:GetPivot() end)
-                        if ok and pivot then cf = pivot end
-                    elseif obj:IsA("BasePart") then
-                        cf = obj.CFrame
-                    end
-                    if cf then
-                        local dist = (cf.Position - myPos).Magnitude
-                        if dist < bestDist then
-                            bestDist = dist
-                            bestCF = cf * CFrame.new(0, 3, 0)
-                        end
-                    end
-                end
-            end
-        end
-    end
-
-    if bestCF then return bestCF end
-
-    local spawnLoc = workspace:FindFirstChildOfClass("SpawnLocation")
-    if spawnLoc then return spawnLoc.CFrame * CFrame.new(0, 3, 0) end
-
-    if hrp then return hrp.CFrame end
-    return CFrame.new(0, 10, 0)
+local function matchesVampireKeyword(val)
+	if type(val) ~= "string" then return false end
+	local low = string.lower(val)
+	for _, kw in ipairs(CONFIG.VampireKeywords) do
+		if low:find(kw, 1, true) then
+			return true
+		end
+	end
+	return false
 end
 
-local function protectHumanoid(hum)
-    if not hum then return end
-    pcall(function()
-        hum.MaxHealth = CONFIG.MaxHealthTarget
-        hum.Health = CONFIG.MaxHealthTarget
-        hum.BreakJointsOnDeath = false
-        hum:SetStateEnabled(Enum.HumanoidStateType.Dead, false)
-    end)
+local function isVampireClassActive()
+	if not CONFIG.RequireVampireClass then
+		return true
+	end
+
+	if type(DRX.GetClass) == "function" then
+		local ok, res = pcall(DRX.GetClass)
+		if ok and matchesVampireKeyword(tostring(res)) then
+			return true
+		end
+	end
+
+	if type(DRX.Class) == "string" and matchesVampireKeyword(DRX.Class) then
+		return true
+	end
+
+	local char = getChar()
+	for _, obj in ipairs({ LocalPlayer, char }) do
+		if obj then
+			local okAttrs, attrs = pcall(function() return obj:GetAttributes() end)
+			if okAttrs and type(attrs) == "table" then
+				for _, v in pairs(attrs) do
+					if matchesVampireKeyword(tostring(v)) then
+						return true
+					end
+				end
+			end
+			for _, desc in ipairs(obj:GetDescendants()) do
+				if desc:IsA("StringValue") and matchesVampireKeyword(desc.Value) then
+					return true
+				end
+			end
+		end
+	end
+
+	return false
 end
 
-local function hideRealBodyLocally(char, hide)
-    if not char then return end
-    for _, obj in ipairs(char:GetDescendants()) do
-        if obj:IsA("BasePart") then
-            obj.LocalTransparencyModifier = hide and 1 or 0
-        elseif obj:IsA("Decal") or obj:IsA("Texture") then
-            pcall(function() obj.Transparency = hide and 1 or 0 end)
-        end
-    end
+-- ═══════════════════════════════════════════════════════
+-- HELPER — AMBIL / DUPE / SPAWN ITEM KE INVENTORY
+-- ═══════════════════════════════════════════════════════
+local function tryRemoteSpawn(itemName, count)
+	if not CONFIG.TryRemoteSpawnFallback then return 0 end
+
+	local added = 0
+	local keywords = { "spawn", "give", "item", "dupe", "buy", "purchase", "add" }
+
+	for _, obj in ipairs(ReplicatedStorage:GetDescendants()) do
+		if obj:IsA("RemoteEvent") or obj:IsA("RemoteFunction") then
+			local lowName = string.lower(obj.Name)
+			local relevant = false
+			for _, kw in ipairs(keywords) do
+				if lowName:find(kw, 1, true) then
+					relevant = true
+					break
+				end
+			end
+
+			if relevant then
+				for i = 1, count do
+					if not Runtime.on then break end
+					local ok = pcall(function()
+						if obj:IsA("RemoteEvent") then
+							obj:FireServer(itemName, 1)
+							obj:FireServer({ Name = itemName, Item = itemName, Count = 1 })
+						elseif obj:IsA("RemoteFunction") then
+							obj:InvokeServer(itemName, 1)
+						end
+					end)
+					if ok then
+						added += 1
+					end
+					task.wait(0.03)
+				end
+			end
+		end
+	end
+
+	return added
 end
 
-local function destroyClone()
-    if Runtime.clone and Runtime.clone.Parent then
-        pcall(function() Runtime.clone:Destroy() end)
-    end
-    Runtime.clone = nil
-    Runtime.cloneHRP = nil
-    Runtime.cloneHum = nil
+local function countMatchingTools(itemName)
+	local char = getChar()
+	local backpack = LocalPlayer and LocalPlayer:FindFirstChild("Backpack")
+	local lowTarget = string.lower(itemName)
+	local total = 0
+
+	for _, container in ipairs({ char, backpack }) do
+		if container then
+			for _, tool in ipairs(container:GetChildren()) do
+				if tool:IsA("Tool") then
+					local lowTool = string.lower(tool.Name)
+					if lowTool:find(lowTarget, 1, true) then
+						total += 1
+					end
+				end
+			end
+		end
+	end
+
+	return total
 end
 
-local function createShadowBody(spawnCF)
-    local realChar = Runtime.realChar
-    if not realChar then return false end
+local function spawnOrDupeItem(displayName, count)
+	local beforeCount = countMatchingTools(displayName)
+	local spawnedCount = 0
 
-    local clone = realChar:Clone()
-    clone.Name = "DRX_ShadowBody"
-    clone.Parent = workspace
+	-- 1. Coba lewat DRX.SpawnItemSmart jika tersedia di hub
+	if type(DRX.SpawnItemSmart) == "function" then
+		local ok, a, b, c = pcall(DRX.SpawnItemSmart, displayName, count)
+		if ok then
+			spawnedCount = (tonumber(a) or 0) + (tonumber(b) or 0) + (tonumber(c) or 0)
+		end
+	end
 
-    local cloneHRP = clone:FindFirstChild("HumanoidRootPart")
-    local cloneHum = clone:FindFirstChildOfClass("Humanoid")
-    if not cloneHRP or not cloneHum then
-        clone:Destroy()
-        return false
-    end
+	-- 2. Jika belum bertambah di inventory, coba jalur remote fallback
+	local afterSmart = countMatchingTools(displayName)
+	if afterSmart <= beforeCount and spawnedCount <= 0 then
+		tryRemoteSpawn(displayName, count)
+	end
 
-    clone.PrimaryPart = cloneHRP
-
-    -- Set posisi awal shadow body ke posisi luar sebelum ditarik ke rumah
-    pcall(function() clone:PivotTo(spawnCF) end)
-
-    -- Pastikan tampilan shadow body normal & terlihat
-    for _, obj in ipairs(clone:GetDescendants()) do
-        if obj:IsA("BasePart") then
-            obj.LocalTransparencyModifier = 0
-            obj.CanCollide = (obj.Name ~= "HumanoidRootPart")
-        end
-    end
-
-    cloneHum.MaxHealth = CONFIG.MaxHealthTarget
-    cloneHum.Health = CONFIG.MaxHealthTarget
-    cloneHum.BreakJointsOnDeath = false
-    pcall(function() cloneHum:SetStateEnabled(Enum.HumanoidStateType.Dead, false) end)
-    cloneHum.WalkSpeed = CONFIG.CloneWalkSpeed
-    cloneHum.JumpPower = CONFIG.CloneJumpPower
-    cloneHum.UseJumpPower = true
-    cloneHum.AutoRotate = true
-
-    Runtime.clone = clone
-    Runtime.cloneHRP = cloneHRP
-    Runtime.cloneHum = cloneHum
-
-    -- Kamera ikut shadow body
-    local cam = workspace.CurrentCamera
-    if cam then
-        pcall(function()
-            cam.CameraType = Enum.CameraType.Custom
-            cam.CameraSubject = cloneHum
-        end)
-    end
-
-    DRX.ActiveCharacter = clone
-    return true
+	local finalCount = countMatchingTools(displayName)
+	local gained = math.max(0, finalCount - beforeCount)
+	return gained, spawnedCount
 end
 
+-- ═══════════════════════════════════════════════════════
+-- AUTO-HEAL (PAKAI SNAKE OIL / BANDAGE OTOMATIS)
+-- ═══════════════════════════════════════════════════════
+local function findBestHealTool()
+	local char = getChar()
+	local backpack = LocalPlayer and LocalPlayer:FindFirstChild("Backpack")
+	if not char then return nil end
+
+	-- Prioritaskan Bandage lalu Snake Oil / item heal lain
+	local priority = { "bandage", "snake", "oil", "medkit", "blood", "potion", "heal" }
+	local containers = { char, backpack }
+
+	for _, kw in ipairs(priority) do
+		for _, cont in ipairs(containers) do
+			if cont then
+				for _, item in ipairs(cont:GetChildren()) do
+					if item:IsA("Tool") and string.lower(item.Name):find(kw, 1, true) then
+						return item
+					end
+				end
+			end
+		end
+	end
+
+	return nil
+end
+
+local function useHealItemNow()
+	if Runtime.busyHealing then return false end
+	local now = os.clock()
+	if now - Runtime.lastHealAttempt < CONFIG.HealCooldown then return false end
+
+	local char, _, hum = getChar()
+	if not char or not hum or hum.Health <= 0 then return false end
+
+	local tool = findBestHealTool()
+	if not tool then return false end
+
+	Runtime.busyHealing = true
+	Runtime.lastHealAttempt = now
+
+	local prevTool = char:FindFirstChildOfClass("Tool")
+
+	pcall(function()
+		if tool.Parent ~= char then
+			hum:EquipTool(tool)
+		end
+	end)
+
+	task.wait(0.05)
+
+	pcall(function()
+		tool:Activate()
+	end)
+
+	task.wait(0.08)
+
+	-- Kembalikan tool sebelumnya bila user sedang memegang senjata/item lain
+	if prevTool and prevTool ~= tool and prevTool.Parent == char then
+		pcall(function()
+			hum:EquipTool(prevTool)
+		end)
+	end
+
+	Runtime.busyHealing = false
+	return true
+end
+
+-- ═══════════════════════════════════════════════════════
+-- MAIN LOOP
+-- ═══════════════════════════════════════════════════════
+local function sunShieldLoop()
+	while Runtime.on do
+		local char, _, hum = getChar()
+		if char and hum and hum.Health > 0 and isVampireClassActive() then
+			if CONFIG.KeepHealthFullClient then
+				if hum.MaxHealth < CONFIG.MaxHealthTarget then
+					pcall(function()
+						hum.MaxHealth = CONFIG.MaxHealthTarget
+						hum.Health = CONFIG.MaxHealthTarget
+					end)
+				elseif hum.Health < hum.MaxHealth then
+					pcall(function()
+						hum.Health = hum.MaxHealth
+					end)
+				end
+			end
+
+			if CONFIG.AutoHealEnabled then
+				local maxHp = math.max(1, hum.MaxHealth)
+				if (hum.Health / maxHp) < CONFIG.AutoHealThreshold then
+					useHealItemNow()
+				end
+			end
+		end
+
+		task.wait(CONFIG.LoopInterval)
+	end
+end
+
+-- ═══════════════════════════════════════════════════════
+-- ACTIVATE / DEACTIVATE
+-- ═══════════════════════════════════════════════════════
 local function activate()
-    if Runtime.on then return true end
-    local realChar, realHRP, realHum = getRealParts()
-    if not realChar or not realHRP or not realHum then
-        if DRX.Notify then DRX.Notify("❌ Karakter belum siap") end
-        return false
-    end
+	if Runtime.on then return true end
+	Runtime.on = true
 
-    Runtime.on = true
-    Runtime.realChar = realChar
-    Runtime.realHRP = realHRP
-    Runtime.realHum = realHum
+	if LocalPlayer and not Runtime.charConn then
+		Runtime.charConn = LocalPlayer.CharacterAdded:Connect(function()
+			task.wait(0.5)
+		end)
+	end
 
-    local spawnCF = realHRP.CFrame
-    local homeCF = findHomeCF()
-    Runtime.homeCF = homeCF
+	Runtime.thread = task.spawn(sunShieldLoop)
 
-    -- 1. Lindungi tubuh asli
-    protectHumanoid(realHum)
+	task.spawn(function()
+		local totalGained = 0
+		for _, entry in ipairs(CONFIG.SpawnOnActivate) do
+			if not Runtime.on then break end
+			local gained = spawnOrDupeItem(entry.name, entry.count)
+			totalGained += gained
+			task.wait(CONFIG.SpawnDelay)
+		end
 
-    -- 2. Pindahkan tubuh asli ke rumah/safe & biarkan server mendeteksi di rumah
-    pcall(function() realChar:PivotTo(homeCF) end)
-    pcall(function()
-        realHRP.AssemblyLinearVelocity = Vector3.zero
-        realHRP.AssemblyAngularVelocity = Vector3.zero
-    end)
-    task.wait(0.15) -- beri waktu server menerima posisi rumah
+		if DRX.Notify then
+			if totalGained > 0 then
+				DRX.Notify(("🛡️ Sun Shield ON — +%d item masuk ke inventory"):format(totalGained))
+			else
+				DRX.Notify("🛡️ Sun Shield ON — auto-heal aktif (cek dupe.lua jika item belum masuk)")
+			end
+		end
+	end)
 
-    -- 3. Anchor lokal tubuh asli di rumah (client berhenti kirim update fisika -> server tetap di rumah)
-    pcall(function()
-        realHRP.Anchored = true
-        realHRP.CanCollide = false
-    end)
-    hideRealBodyLocally(realChar, true)
-
-    -- 4. Buat shadow body di posisi luar sebelumnya
-    if not createShadowBody(spawnCF) then
-        Runtime.on = false
-        if DRX.Notify then DRX.Notify("❌ Gagal membuat shadow body") end
-        return false
-    end
-
-    -- 5. Sinkronkan gerakan & lompatan dari real humanoid (input WASD/joystick tetap dibaca) ke shadow body
-    if Runtime.hbConn then Runtime.hbConn:Disconnect() end
-    Runtime.hbConn = RunService.Heartbeat:Connect(function()
-        if not Runtime.on then return end
-        local realC, realH, realHumNow = getRealParts()
-        local clone, cloneHum, cloneHRP = Runtime.clone, Runtime.cloneHum, Runtime.cloneHRP
-        if not clone or not cloneHum or not cloneHRP or cloneHum.Health <= 0 then return end
-
-        protectHumanoid(cloneHum)
-        if realHumNow then protectHumanoid(realHumNow) end
-
-        -- Gerakkan shadow body mengikuti arah input real humanoid
-        local moveDir = realHumNow and realHumNow.MoveDirection or Vector3.zero
-        if moveDir.Magnitude > 0.05 then
-            cloneHum:Move(moveDir, false)
-        end
-
-        -- Lompat
-        if realHumNow then
-            local st = realHumNow:GetState()
-            if st == Enum.HumanoidStateType.Jumping or st == Enum.HumanoidStateType.Freefall then
-                local cloneState = cloneHum:GetState()
-                if cloneState == Enum.HumanoidStateType.Landed or cloneState == Enum.HumanoidStateType.Running then
-                    pcall(function() cloneHum:ChangeState(Enum.HumanoidStateType.Jumping) end)
-                end
-            end
-        end
-    end)
-
-    -- Jump request mobile/PC
-    local jumpConn = UIS.JumpRequest:Connect(function()
-        if not Runtime.on or not Runtime.cloneHum then return end
-        pcall(function() Runtime.cloneHum:ChangeState(Enum.HumanoidStateType.Jumping) end)
-    end)
-    table.insert(Runtime.conns, jumpConn)
-
-    if DRX.Notify then
-        DRX.Notify("🛡️ Sun Shield ON — Tubuh asli di rumah (aman), Shadow Body kebal di luar")
-    end
-    return true
+	return true
 end
 
 local function deactivate()
-    if not Runtime.on then return true end
-    Runtime.on = false
+	Runtime.on = false
 
-    if Runtime.hbConn then
-        Runtime.hbConn:Disconnect()
-        Runtime.hbConn = nil
-    end
-    for _, c in ipairs(Runtime.conns) do pcall(function() c:Disconnect() end) end
-    table.clear(Runtime.conns)
+	if Runtime.thread then
+		pcall(task.cancel, Runtime.thread)
+		Runtime.thread = nil
+	end
 
-    destroyClone()
-    DRX.ActiveCharacter = nil
+	if Runtime.charConn then
+		Runtime.charConn:Disconnect()
+		Runtime.charConn = nil
+	end
 
-    local realChar, realHRP, realHum = getRealParts()
-    if realChar and realHRP then
-        pcall(function()
-            realHRP.Anchored = false
-            realHRP.CanCollide = true
-        end)
-        hideRealBodyLocally(realChar, false)
-    end
-    if realHum then
-        pcall(function() realHum:SetStateEnabled(Enum.HumanoidStateType.Dead, true) end)
-    end
-
-    local cam = workspace.CurrentCamera
-    if cam and realHum then
-        pcall(function()
-            cam.CameraType = Enum.CameraType.Custom
-            cam.CameraSubject = realHum
-        end)
-    end
-
-    if DRX.Notify then DRX.Notify("🛡️ Sun Shield OFF") end
-    return true
+	if DRX.Notify then
+		DRX.Notify("🛡️ Sun Shield OFF")
+	end
 end
 
-DRX.ToggleHandlers.SunShield = function(state)
-    if state then return activate() else return deactivate() end
+-- ═══════════════════════════════════════════════════════
+-- HOOK CHARACTER ADDED & REGISTER KE HUB
+-- ═══════════════════════════════════════════════════════
+local previousOnCharacterAdded = DRX.OnCharacterAdded
+DRX.OnCharacterAdded = function()
+	if previousOnCharacterAdded then
+		pcall(previousOnCharacterAdded)
+	end
 end
 
-DRX.GetActiveCharacter = function()
-    if Runtime.on and Runtime.clone and Runtime.clone.Parent then return Runtime.clone end
-    return Player.Character
+if DRX.RegisterFeature then
+	DRX.RegisterFeature("SunShield", {
+		ToggleKey = "SunShield",
+		Activate = activate,
+		Deactivate = deactivate,
+	})
+else
+	DRX.StartSunShield = activate
+	DRX.StopSunShield = deactivate
 end
 
-local prevOnChar = DRX.OnCharacterAdded
-DRX.OnCharacterAdded = function(...)
-    if prevOnChar then pcall(prevOnChar, ...) end
-    if Runtime.on then
-        task.wait(0.5)
-        deactivate()
-        task.wait(0.1)
-        activate()
-    end
+DRX.SunShieldActive = function()
+	return Runtime.on
 end
 
-local prevCleanup = DRX.CleanupBackend
-DRX.CleanupBackend = function(...)
-    if prevCleanup then pcall(prevCleanup, ...) end
-    deactivate()
-end
-
-print("[DRX][sunshield] sunshield.lua loaded (SPLIT BODY).")
+print("[DRX][sunshield] features/sunshield.lua loaded.")
