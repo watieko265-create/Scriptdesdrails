@@ -1,5 +1,5 @@
 --========================================================
--- core.lua | DRX HUB V5.0 — HUB PUSAT
+-- core.lua | DRX HUB V5.1 — HUB PUSAT
 -- Developer: Ralz
 --
 -- Isi:
@@ -45,7 +45,7 @@ local DRX = _G.DRX or {}
 _G.DRX = DRX
 
 DRX._CORE_LOADED = true
-DRX._VERSION     = "5.0"
+DRX._VERSION     = "5.1"
 
 -- Services (shortcut)
 DRX.Players   = Players
@@ -320,7 +320,8 @@ do
         if remotes then
             local drag = remotes:FindFirstChild("Drag")
             if drag then
-                DRX.DragRemote = drag:FindFirstChild("RequestStartDrag")
+                DRX.DragRemote     = drag:FindFirstChild("RequestStartDrag")
+                DRX.DragStopRemote = drag:FindFirstChild("RequestStopDrag")
             end
         end
     end
@@ -416,12 +417,13 @@ end
 -- 15. SUMMARY
 -- ═══════════════════════════════════════════════════════
 DRX.Log("core", "════════════════════════════════════════")
-DRX.Log("core", "  DRX HUB V5.0 — core.lua loaded")
+DRX.Log("core", "  DRX HUB V5.1 — core.lua loaded")
 DRX.Log("core", "  Player        : " .. LocalPlayer.Name)
 DRX.Log("core", "  ECS ready     : " .. tostring(ECS.ready))
 DRX.Log("core", "  PickupRemote  : " .. tostring(DRX.PickupRemote ~= nil))
 DRX.Log("core", "  ActivateRemote: " .. tostring(DRX.ActivateRemote ~= nil))
 DRX.Log("core", "  DragRemote    : " .. tostring(DRX.DragRemote ~= nil))
+DRX.Log("core", "  DragStopRemote: " .. tostring(DRX.DragStopRemote ~= nil))
 DRX.Log("core", "  InteractRemote: " .. tostring(DRX.InteractRemote ~= nil))
 DRX.Log("core", "════════════════════════════════════════")
 
