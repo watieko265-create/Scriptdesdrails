@@ -33,10 +33,10 @@ end
 -- KONFIGURASI & STATE KAMERA KETIGA
 -- ═══════════════════════════════════════════════════════
 local CONFIG = {
-	MinZoom  = 6,
-	MaxZoom  = 22,
-	BindName = "DRX_CamLock",
-	CheckInterval = 0.10,
+	MinZoom       = 6,
+	MaxZoom       = 22,
+	BindName      = "DRX_CamLock",
+	CheckInterval = 0.25,
 }
 
 local camLocked = false
@@ -49,7 +49,18 @@ local function getHumanoid(char)
 	return char:FindFirstChildOfClass("Humanoid")
 end
 
-local function applyThirdPerson()
+local function isAimlockControllingCamera()
+	if type(DRX.AimlockActive) == "function" then
+		local ok, active = pcall(DRX.AimlockActive)
+		if ok and active == true then
+			return true
+		end
+	end
+	return false
+end
+
+-- Diterapkan sekali saat aktif / respawn agar tidak menimpa kontrol kamera tiap frame
+local function applyThirdPersonOnce()
 	if not Player then return end
 
 	local char = Player.Character
@@ -80,8 +91,10 @@ local function applyThirdPerson()
 	end
 end
 
-local function keepThirdPersonSmooth()
+-- Penjaga ringan: hanya memulihkan jika CameraType terjebak Scriptable saat Aimlock tidak aktif
+local function keepThirdPersonPassive()
 	if not camLocked or not Player then return end
+	if isAimlockControllingCamera() then return end
 
 	local now = os.clock()
 	if (now - lastCheck) < CONFIG.CheckInterval then
@@ -90,20 +103,15 @@ local function keepThirdPersonSmooth()
 	lastCheck = now
 
 	local cam = workspace.CurrentCamera
-	local humanoid = getHumanoid(Player.Character)
-	if not cam or not humanoid then return end
-
-	pcall(function()
-		if Player.CameraMode ~= Enum.CameraMode.Classic then
-			Player.CameraMode = Enum.CameraMode.Classic
-		end
-		if cam.CameraType == Enum.CameraType.Scriptable then
+	if cam and cam.CameraType == Enum.CameraType.Scriptable then
+		local humanoid = getHumanoid(Player.Character)
+		pcall(function()
 			cam.CameraType = Enum.CameraType.Custom
-		end
-		if cam.CameraSubject ~= humanoid then
-			cam.CameraSubject = humanoid
-		end
-	end)
+			if humanoid and cam.CameraSubject ~= humanoid then
+				cam.CameraSubject = humanoid
+			end
+		end)
+	end
 end
 
 local function enableCamLock()
@@ -121,13 +129,13 @@ local function enableCamLock()
 	DRX.ToggleState.CamLock = true
 	lastCheck = 0
 
-	applyThirdPerson()
+	applyThirdPersonOnce()
 
 	if not charAddedConn then
 		charAddedConn = Player.CharacterAdded:Connect(function()
 			if not camLocked then return end
 			task.wait(0.25)
-			applyThirdPerson()
+			applyThirdPersonOnce()
 		end)
 	end
 
@@ -135,7 +143,7 @@ local function enableCamLock()
 	RunService:BindToRenderStep(
 		CONFIG.BindName,
 		Enum.RenderPriority.Camera.Value + 1,
-		keepThirdPersonSmooth
+		keepThirdPersonPassive
 	)
 
 	if DRX.Notify then
@@ -210,7 +218,7 @@ DRX.OnCharacterAdded = function()
 	if prevOnChar then pcall(prevOnChar) end
 	if camLocked then
 		task.wait(0.25)
-		applyThirdPerson()
+		applyThirdPersonOnce()
 	end
 end
 
