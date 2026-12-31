@@ -1,5 +1,5 @@
 --========================================================
--- features/dupe.lua | DRX HUB V6.0
+-- features/dupe.lua | DRX HUB V6.1
 -- Fitur: ESP + Bring Item (datangi, masuk kantong, pulang)
 -- Dipanggil via DRX.SpawnItemSmart(nama, jumlah)
 --========================================================
@@ -80,6 +80,52 @@ local function matches(obj, name)
 		if low:find(key, 1, true) then return true end
 	end
 	return false
+end
+
+-- ═══════════ NAMA DARI MENU ═══════════
+-- menu memakai nama Indonesia, model di game memakai nama Inggris
+local function resolveName(text)
+	local low = string.lower(text)
+	if ItemKeys[low] then return low end
+	local function has(...)
+		for _, word in ipairs({ ... }) do
+			if low:find(word, 1, true) then return true end
+		end
+		return false
+	end
+
+	-- amunisi dicek dulu supaya tidak tertukar dengan senjatanya
+	if has("peluru", "amunisi", "ammo", "shell") then
+		if has("shotgun", "tabur") then return "shotgun shells" end
+		if has("rifle", "senapan") then return "rifle ammo" end
+		return "revolver ammo"
+	end
+	if has("batu bara", "batubara", "coal") then return "coal" end
+	if has("perban") then return "bandage" end
+	if has("minyak ular") then return "snake oil" end
+	if has("revolver") then return "revolver" end
+	if has("shotgun", "tabur") then return "shotgun" end
+	if has("rifle", "senapan") then return "rifle" end
+	if has("molotov") then return "molotov" end
+	if has("dinamit", "dynamite") then return "dynamite" end
+	if has("emas") then return "gold bar" end
+	return low
+end
+
+-- kalau tidak ketemu: tampilkan nama yang benar-benar ada di folder item
+local function reportNames(label)
+	local folder = workspace:FindFirstChild(CONFIG.ItemFolder)
+	local seen, names = {}, {}
+	for _, obj in ipairs(folder and folder:GetChildren() or {}) do
+		if not seen[obj.Name] then
+			seen[obj.Name] = true
+			table.insert(names, obj.Name)
+		end
+	end
+	local text = "DICARI: " .. label .. "\nFOLDER " .. CONFIG.ItemFolder .. ": "
+		.. (folder and (#names > 0 and table.concat(names, ", ") or "kosong") or "tidak ada")
+	print(text)
+	if typeof(setclipboard) == "function" then pcall(setclipboard, text) end
 end
 
 -- ═══════════ PENCARIAN ═══════════
@@ -205,7 +251,7 @@ local function startESP(name)
 	end)
 end
 
-DRX.StartItemESP = function(displayName) startESP(string.lower(tostring(displayName))) end
+DRX.StartItemESP = function(displayName) startESP(resolveName(tostring(displayName))) end
 DRX.ClearItemESP = clearESP
 
 -- ═══════════ GERAK HALUS ═══════════
@@ -402,7 +448,7 @@ local function run(name, label, count, home)
 end
 
 function DRX.SpawnItemSmart(displayName, count)
-	local name = string.lower(tostring(displayName or ""))
+	local name = resolveName(tostring(displayName or ""))
 	count = math.clamp(math.floor(tonumber(count) or CONFIG.DefaultCount), 1, CONFIG.MaxCount)
 
 	if busy then
@@ -422,6 +468,7 @@ function DRX.SpawnItemSmart(displayName, count)
 	startESP(name)
 	local found = #findItems(name)
 	if found == 0 then
+		reportNames(name)
 		DRX.Notify("ESP aktif. " .. displayName .. " belum terlihat, dekati bangunannya")
 		return 0, 0, 0
 	end
@@ -450,5 +497,5 @@ end
 
 DRX.SpawnPhysicalItem = DRX.SpawnItemSmart
 
-print("[DRX][dupe] features/dupe.lua V6.0 loaded.")
-task.delay(3, function() DRX.Notify("📦 Bring V6.0 siap") end)
+print("[DRX][dupe] features/dupe.lua V6.1 loaded.")
+task.delay(3, function() DRX.Notify("📦 Bring V6.1 siap") end)
