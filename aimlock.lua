@@ -1,5 +1,5 @@
 --========================================================
--- features/aimlock.lua | DRX HUB V5.8
+-- features/aimlock.lua | DRX HUB V5.9
 -- Fitur: Aimlock Senjata — titik merah di target depan + lock kepala halus anti-getar
 --        + Lead Prediction adaptif untuk musuh yang geraknya sulit ditebak
 -- ToggleKey: "AimLock" (sesuai ui.lua)
@@ -70,6 +70,16 @@ local CONFIG = {
 	WallCheckSteps = 10,       -- jumlah benda tembus pandang yang boleh dilewati raycast
 	ErrorWarnInterval = 5,     -- jeda antar peringatan error (detik)
 
+	-- Kunci semua NPC kecuali IgnoreKeywords (false = hanya EnemyKeywords seperti dulu)
+	LockAll = true,
+	IgnoreKeywords = { "horse", "unicorn" },
+
+	-- Deteksi penyerang
+	ApproachSpeed = 4,         -- musuh mendekatimu secepat ini (stud/detik) = menyerang
+	AttackMemory = 1.5,        -- status menyerang diingat selama (detik)
+	AttackerTurnDegPerSec = 720, -- putar lebih cepat ke penyerang
+	RangedKeywords = { "outlaw", "cowboy", "soldier", "captain", "goliath" },
+
 	RequireGunEquipped = true,
 
 	GunKeywords = {
@@ -116,6 +126,11 @@ local Runtime = {
 	history = {},        -- { {t, pos}, ... }
 	lead = Vector3.zero,
 	headOffset = nil,
+
+	-- deteksi penyerang
+	motion = setmetatable({}, { __mode = "k" }),      -- [Humanoid] = { t, pos }
+	attackUntil = setmetatable({}, { __mode = "k" }), -- [Humanoid] = waktu
+	myLastHealth = nil,
 }
 
 -- ═══════════════════════════════════════════════════════
@@ -180,7 +195,10 @@ local function isValidTarget(char, hum)
 	if hum.Health <= 0 then return false end
 	if Players:GetPlayerFromCharacter(char) then return false end
 	local nameLow = string.lower(char.Name)
-	if nameLow:find("horse", 1, true) then return false end
+	for _, kw in ipairs(CONFIG.IgnoreKeywords) do
+		if nameLow:find(kw, 1, true) then return false end
+	end
+	if CONFIG.LockAll then return true end
 	for _, kw in ipairs(CONFIG.EnemyKeywords) do
 		if nameLow:find(kw, 1, true) then return true end
 	end
@@ -220,9 +238,63 @@ local function getRange(name)
 	return profile and profile.range or CONFIG.MaxRange
 end
 
+local function isAttacking(hum, dist)
+	return dist <= CONFIG.DangerRange or (Runtime.attackUntil[hum] or 0) > os.clock()
+end
+
+-- musuh yang bergerak ke arahmu ditandai menyerang (gerakmu sendiri tidak dihitung)
+local function trackApproach(hum, model, myPos)
+	local root = model:FindFirstChild("HumanoidRootPart")
+	if not root then return end
+	local now = os.clock()
+	local last = Runtime.motion[hum]
+	if last and now - last.t < 0.15 then return end
+	if last and now - last.t < 0.6 then
+		local toMe = myPos - last.pos
+		if toMe.Magnitude > 0.1 then
+			local speed = (root.Position - last.pos):Dot(toMe.Unit) / (now - last.t)
+			if speed >= CONFIG.ApproachSpeed and speed <= CONFIG.TeleportSpeed
+				and (root.Position - myPos).Magnitude <= getRange(model.Name) then
+				Runtime.attackUntil[hum] = now + CONFIG.AttackMemory
+			end
+		end
+	end
+	Runtime.motion[hum] = { t = now, pos = root.Position }
+end
+
+-- saat darahmu berkurang: tandai penembak terdekat, kalau tidak ada musuh terdekat
+local function trackDamage(myHum, myPos)
+	local health = myHum.Health
+	local last = Runtime.myLastHealth
+	Runtime.myLastHealth = health
+	if not last or health >= last then return end
+
+	local bestHum, bestScore = nil, math.huge
+	for hum, model in pairs(Runtime.npcs) do
+		local root = model:FindFirstChild("HumanoidRootPart")
+		if root and isValidTarget(model, hum) then
+			local dist = (root.Position - myPos).Magnitude
+			local score = dist
+			local nameLow = string.lower(model.Name)
+			for _, kw in ipairs(CONFIG.RangedKeywords) do
+				if nameLow:find(kw, 1, true) and dist > CONFIG.DangerRange then
+					score = dist - 100
+					break
+				end
+			end
+			if dist <= getRange(model.Name) and score < bestScore then
+				bestHum, bestScore = hum, score
+			end
+		end
+	end
+	if bestHum then
+		Runtime.attackUntil[bestHum] = os.clock() + CONFIG.AttackMemory
+	end
+end
+
 -- makin kecil makin didahulukan
-local function getScore(name, dist)
-	if dist <= CONFIG.DangerRange then return dist - 1000 end
+local function getScore(name, dist, hum)
+	if isAttacking(hum, dist) then return dist - 1000 end
 	local profile = findProfile(name)
 	return dist - (profile and profile.priority or 0)
 end
@@ -270,7 +342,8 @@ local function checkTarget(char, hum, cam, myPos, sticky)
 	local toTarget = aimPos - camPos
 	if toTarget.Magnitude < 0.25 then return nil end
 	local fov = sticky and CONFIG.StickyFovDegrees or CONFIG.MaxFovDegrees
-	if cam.CFrame.LookVector:Dot(toTarget.Unit) < math.cos(math.rad(fov)) then
+	-- penyerang tetap dikunci walau ada di samping atau belakang
+	if not isAttacking(hum, dist) and cam.CFrame.LookVector:Dot(toTarget.Unit) < math.cos(math.rad(fov)) then
 		return nil
 	end
 	if not isVisible(camPos, aimPos, char) then return nil end
@@ -283,13 +356,17 @@ local function findNearestHeadTarget()
 	local cam = workspace.CurrentCamera
 	if not myChar or not myHrp or not cam then return nil end
 
+	local _, _, myHum = getMyChar()
+	if myHum then trackDamage(myHum, myHrp.Position) end
+
 	local best
 	for hum, model in pairs(Runtime.npcs) do
 		if not hum:IsDescendantOf(workspace) then
 			Runtime.npcs[hum] = nil
 		else
+			trackApproach(hum, model, myHrp.Position)
 			local dist, head, aimPos = checkTarget(model, hum, cam, myHrp.Position)
-			if dist and (not best or getScore(model.Name, dist) < getScore(best.name, best.dist)) then
+			if dist and (not best or getScore(model.Name, dist, hum) < getScore(best.name, best.dist, best.hum)) then
 				best = { char = model, hum = hum, head = head, aimPos = aimPos, dist = dist, name = model.Name }
 			end
 		end
@@ -299,7 +376,7 @@ local function findNearestHeadTarget()
 	local old = Runtime.target
 	if old and (not best or old.char ~= best.char) then
 		local dist, head, aimPos = checkTarget(old.char, old.hum, cam, myHrp.Position, true)
-		if dist and (not best or getScore(old.name, dist) - getScore(best.name, best.dist) < CONFIG.SwitchMargin) then
+		if dist and (not best or getScore(old.name, dist, old.hum) - getScore(best.name, best.dist, best.hum) < CONFIG.SwitchMargin) then
 			best = { char = old.char, hum = old.hum, head = head, aimPos = aimPos, dist = dist, name = old.name }
 		end
 	end
@@ -577,7 +654,7 @@ local function updatePanel(gui, target)
 		else
 			color, title, name = COLOR_SEARCH, "MENCARI TARGET", "Belum ada musuh dekat"
 		end
-		info = "V5.8"
+		info = "V5.9"
 	end
 
 	p.stroke.Color = color
@@ -651,6 +728,23 @@ local function aimlockStep(dt)
 	end
 
 	local camPos = cam.CFrame.Position
+	local turnSpeed = isAttacking(target.hum, target.dist)
+		and CONFIG.AttackerTurnDegPerSec or CONFIG.MaxTurnDegPerSec
+
+	-- target di samping/belakang: putar melingkar dulu, baru dihaluskan pegas
+	local look = cam.CFrame.LookVector
+	local wantedDir = (aimPos - camPos).Unit
+	local angle = math.acos(math.clamp(look:Dot(wantedDir), -1, 1))
+	if angle > math.rad(50) then
+		local axis = look:Cross(wantedDir)
+		if axis.Magnitude < 0.001 then axis = Vector3.yAxis end
+		local turn = math.min(angle, math.rad(turnSpeed) * dt)
+		local newLook = CFrame.fromAxisAngle(axis.Unit, turn):VectorToWorldSpace(look)
+		cam.CFrame = CFrame.lookAt(camPos, camPos + newLook, Vector3.yAxis)
+		resetAim()
+		return
+	end
+
 	if Runtime.aimChar ~= target.char then
 		-- selisih antara arah pandang sekarang dan kepala target
 		local from = camPos + cam.CFrame.LookVector * (aimPos - camPos).Magnitude
@@ -672,7 +766,7 @@ local function aimlockStep(dt)
 
 	-- batasi kecepatan putar saat mendekati target (tidak mengganggu tracking)
 	local step = newError - Runtime.aimError
-	local maxStep = math.rad(CONFIG.MaxTurnDegPerSec) * dt * (aimPos - camPos).Magnitude
+	local maxStep = math.rad(turnSpeed) * dt * (aimPos - camPos).Magnitude
 	if step.Magnitude > maxStep then
 		newError = Runtime.aimError + step.Unit * maxStep
 	end
@@ -725,6 +819,7 @@ local function activate()
 	resetAim()
 	resetMotion()
 	Runtime.reported = {}
+	Runtime.myLastHealth = nil
 
 	createCrosshair()
 
@@ -755,7 +850,7 @@ local function activate()
 	RunService:BindToRenderStep(Runtime.renderBindName, Enum.RenderPriority.Last.Value, safeAimStep)
 	RunService:BindToRenderStep(Runtime.dotBindName, Enum.RenderPriority.Last.Value + 2, safeDotStep)
 
-	if DRX.Notify then DRX.Notify("🎯 Aimlock V5.8 ON") end
+	if DRX.Notify then DRX.Notify("🎯 Aimlock V5.9 ON") end
 	return true
 end
 
