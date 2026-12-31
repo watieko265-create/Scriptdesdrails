@@ -1,5 +1,5 @@
 --========================================================
--- features/dupe.lua | DRX HUB V6.1
+-- features/dupe.lua | DRX HUB V6.2
 -- Fitur: ESP + Bring Item (datangi, masuk kantong, pulang)
 -- Dipanggil via DRX.SpawnItemSmart(nama, jumlah)
 --========================================================
@@ -17,7 +17,7 @@ local CONFIG = {
 	FlySpeed     = 60,   -- stud per detik, kecilkan kalau ditarik balik oleh server
 	Refresh      = 1,    -- ESP diperbarui tiap sekian detik
 
-	ItemFolder   = "RuntimeItems", -- folder item di workspace (kalau tidak ada, cari di semua)
+	ItemFolders  = { "ObjectModels", "RuntimeItems" }, -- folder item (kalau tidak ada, cari di semua)
 	MaxItemSize  = 15,   -- lebih besar dari ini dianggap bangunan, bukan item
 	SettleTime   = 0.35, -- diam sebentar setelah sampai, supaya server tahu posisimu
 	StoreTimeout = 1.5,  -- batas tunggu item masuk kantong
@@ -114,16 +114,20 @@ end
 
 -- kalau tidak ketemu: tampilkan nama yang benar-benar ada di folder item
 local function reportNames(label)
-	local folder = workspace:FindFirstChild(CONFIG.ItemFolder)
-	local seen, names = {}, {}
-	for _, obj in ipairs(folder and folder:GetChildren() or {}) do
-		if not seen[obj.Name] then
-			seen[obj.Name] = true
-			table.insert(names, obj.Name)
+	local lines = { "DICARI: " .. label }
+	for _, folderName in ipairs(CONFIG.ItemFolders) do
+		local folder = workspace:FindFirstChild(folderName)
+		local seen, names = {}, {}
+		for _, obj in ipairs(folder and folder:GetChildren() or {}) do
+			if not seen[obj.Name] then
+				seen[obj.Name] = true
+				table.insert(names, obj.Name)
+			end
 		end
+		table.insert(lines, "FOLDER " .. folderName .. ": "
+			.. (folder and (#names > 0 and table.concat(names, ", ") or "kosong") or "tidak ada"))
 	end
-	local text = "DICARI: " .. label .. "\nFOLDER " .. CONFIG.ItemFolder .. ": "
-		.. (folder and (#names > 0 and table.concat(names, ", ") or "kosong") or "tidak ada")
+	local text = table.concat(lines, "\n")
 	print(text)
 	if typeof(setclipboard) == "function" then pcall(setclipboard, text) end
 end
@@ -160,18 +164,27 @@ local function isRealItem(obj)
 	return true
 end
 
+local function itemSources()
+	local sources = {}
+	for _, folderName in ipairs(CONFIG.ItemFolders) do
+		local folder = workspace:FindFirstChild(folderName)
+		if folder then table.insert(sources, folder) end
+	end
+	if #sources == 0 then sources[1] = workspace end
+	return sources
+end
+
 local function findItems(name)
 	local list = {}
-	local templates = workspace:FindFirstChild("ObjectModels")
-	local source = workspace:FindFirstChild(CONFIG.ItemFolder) or workspace
-	for _, obj in ipairs(source:GetDescendants()) do
-		if (obj:IsA("Model") or obj:IsA("BasePart"))
-			and matches(obj, name)
-			and not (obj.Parent ~= source and matches(obj.Parent, name))
-			and not (templates and obj:IsDescendantOf(templates))
-			and not ownedBySomeone(obj)
-			and isRealItem(obj) then
-			table.insert(list, obj)
+	for _, source in ipairs(itemSources()) do
+		for _, obj in ipairs(source:GetDescendants()) do
+			if (obj:IsA("Model") or obj:IsA("BasePart"))
+				and matches(obj, name)
+				and not (obj.Parent ~= source and matches(obj.Parent, name))
+				and not ownedBySomeone(obj)
+				and isRealItem(obj) then
+				table.insert(list, obj)
+			end
 		end
 	end
 	return list
@@ -370,6 +383,7 @@ end
 local function run(name, label, count, home)
 	local tried, stored, done = {}, 0, 0
 	local report = {}
+	if not getRemote("StoreItem") then table.insert(report, "remote StoreItem tidak ada") end
 	local sack = getSack()
 	if not sack then
 		DRX.Notify("Kantong tidak ketemu, barang digeser satu per satu")
@@ -497,5 +511,5 @@ end
 
 DRX.SpawnPhysicalItem = DRX.SpawnItemSmart
 
-print("[DRX][dupe] features/dupe.lua V6.1 loaded.")
-task.delay(3, function() DRX.Notify("📦 Bring V6.1 siap") end)
+print("[DRX][dupe] features/dupe.lua V6.2 loaded.")
+task.delay(3, function() DRX.Notify("📦 Bring V6.2 siap") end)
