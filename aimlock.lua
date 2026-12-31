@@ -1,5 +1,5 @@
 --========================================================
--- features/aimlock.lua | DRX HUB V6.5
+-- features/aimlock.lua | DRX HUB V6.7
 -- Fitur: Aimlock Senjata — titik merah di target depan + lock kepala halus anti-getar
 --        + Lead Prediction adaptif untuk musuh yang geraknya sulit ditebak
 -- ToggleKey: "AimLock" (sesuai ui.lua)
@@ -22,7 +22,7 @@ local LocalPlayer = DRX.Player or Players.LocalPlayer
 -- ═══════════════════════════════════════════════════════
 local CONFIG = {
 	MaxRange = 25,             -- cuma lock musuh sedekat ini (stud)
-	MaxFovDegrees = 35,        -- hanya target di depan layar
+	MaxFovDegrees = 60,        -- batas KIRI-KANAN saja; atas-bawah bebas
 	SwitchMargin = 6,          -- ganti target kalau yang baru lebih dekat sekian stud
 
 	SmoothTime = 0.07,         -- waktu naik ke kepala/dada (makin besar makin lembut)
@@ -32,7 +32,7 @@ local CONFIG = {
 	WallCheck = true,          -- jangan kunci target di balik tembok
 
 	-- Tetap nempel: batas lebih longgar untuk target yang sudah terkunci
-	StickyFovDegrees = 80,
+	StickyFovDegrees = 100,
 	StickyRangeBonus = 15,
 	LostGrace = 1.5,           -- toleransi kalau target ketutup sesaat (detik)
 	HeadSmooth = 0.08,         -- redam goyangan kepala akibat animasi lari
@@ -54,7 +54,7 @@ local CONFIG = {
 	-- range = jarak lock khusus, maxLead = batas prediksi khusus
 	-- priority = didahulukan (dianggap lebih dekat sekian stud)
 	EnemyProfiles = {
-		{ keyword = "werewolf", lead = 1.25, smooth = 0.09 },
+		{ keyword = "werewolf", lead = 1.25, smooth = 0.09, range = 70 },
 		{ keyword = "wolf",     lead = 1.15, smooth = 0.09 },
 		{ keyword = "cowboy",   lead = 1.10, smooth = 0.085,
 		  range = 120, maxLead = 8, priority = 60 },
@@ -116,6 +116,15 @@ local CONFIG = {
 	TurnToAttacker = false,    -- true = kamera boleh diputar ke penyerang di samping/belakang
 	SnapDegrees = 1.5,         -- selisih sekecil ini langsung ditempel pas
 	FollowStrength = 1,        -- seberapa nempel mengikuti gerak target (0-1)
+
+	-- PENYETABIL (naik kuda, zigzag, nikung cepat)
+	Stabilizer = true,
+	StabSpeed = 20,            -- kecepatanmu (stud/detik) yang dianggap ngebut
+	StabTurnDeg = 120,         -- kecepatan belok badan (derajat/detik) yang dianggap nikung
+	StabTargetDeg = 60,        -- target bergeser di layar secepat ini (derajat/detik)
+	StabSmooth = 0.035,        -- waktu nempel saat penyetabil aktif
+	StabTurnSpeed = 720,       -- batas putar saat penyetabil aktif
+	StabHold = 0.5,            -- tetap aktif sebentar supaya tidak nyala-mati
 
 	ShowArrows = false,        -- panah penunjuk penyerang di luar layar
 	BaseSmooth = 0.05,         -- redam gerak musuh yang patah-patah (0 = mati)
@@ -410,6 +419,14 @@ local function isVisible(camPos, aimPos, char)
 	return false
 end
 
+-- titik kepala yang tidak terhalang: tengah dulu, lalu bagian atas
+local function visiblePoint(camPos, aimPos, char)
+	if isVisible(camPos, aimPos, char) then return aimPos end
+	local top = aimPos + Vector3.new(0, 0.45, 0)
+	if isVisible(camPos, top, char) then return top end
+	return nil
+end
+
 -- Jarak target kalau layak dibidik, nil kalau tidak
 -- sticky = true untuk target yang sedang terkunci (batas lebih longgar)
 local function checkTarget(char, hum, cam, myPos, sticky, skipWall)
@@ -427,10 +444,19 @@ local function checkTarget(char, hum, cam, myPos, sticky, skipWall)
 	if toTarget.Magnitude < 0.25 then return nil end
 	local fov = sticky and CONFIG.StickyFovDegrees or CONFIG.MaxFovDegrees
 	-- penyerang tetap dikunci walau ada di samping atau belakang
-	if not (CONFIG.TurnToAttacker and isAttacking(hum, dist)) and cam.CFrame.LookVector:Dot(toTarget.Unit) < math.cos(math.rad(fov)) then
-		return nil
+	if not (CONFIG.TurnToAttacker and isAttacking(hum, dist)) then
+		-- dibandingkan mendatar, jadi layar boleh mengarah ke bawah atau ke atas
+		local look = ((sticky and Runtime.aimDir) or cam.CFrame.LookVector) * Vector3.new(1, 0, 1)
+		local flat = toTarget * Vector3.new(1, 0, 1)
+		if look.Magnitude > 0.05 and flat.Magnitude > 2
+			and look.Unit:Dot(flat.Unit) < math.cos(math.rad(fov)) then
+			return nil
+		end
 	end
-	if not skipWall and not isVisible(camPos, aimPos, char) then return nil end
+	if not skipWall then
+		aimPos = visiblePoint(camPos, aimPos, char)
+		if not aimPos then return nil end
+	end
 
 	return dist, head, aimPos
 end
@@ -462,7 +488,9 @@ local function findNearestHeadTarget()
 	local best
 	for i = 1, math.min(#candidates, CONFIG.MaxWallChecks) do
 		local c = candidates[i]
-		if isVisible(cam.CFrame.Position, c.aimPos, c.char) then
+		local point = visiblePoint(cam.CFrame.Position, c.aimPos, c.char)
+		if point then
+			c.aimPos = point
 			best = c
 			break
 		end
@@ -475,7 +503,9 @@ local function findNearestHeadTarget()
 		local limit = math.cos(math.rad(CONFIG.PickAngle))
 		for _, c in ipairs(candidates) do
 			local dot = look:Dot((c.aimPos - cam.CFrame.Position).Unit)
-			if dot > limit and isVisible(cam.CFrame.Position, c.aimPos, c.char) then
+			local point = dot > limit and visiblePoint(cam.CFrame.Position, c.aimPos, c.char)
+			if point then
+				c.aimPos = point
 				limit, best = dot, c
 				Runtime.manualPick = c.char
 			end
@@ -660,7 +690,7 @@ local function createCrosshair()
 	gui.Name = "DRX_AimlockCrosshair"
 	gui.ResetOnSpawn = false
 	gui.IgnoreGuiInset = true
-	gui.DisplayOrder = 150
+	gui.DisplayOrder = 90
 	gui.Enabled = false
 	gui.Parent = parentGui
 	Runtime.crosshairGui = gui
@@ -713,7 +743,7 @@ local function createPanel(gui)
 	local frame = new("Frame", {
 		AnchorPoint = Vector2.new(0.5, 0),
 		Position = UDim2.fromScale(0.5, 0.19),
-		Size = UDim2.fromOffset(230, 48),
+		Size = UDim2.fromOffset(230, 64),
 		BackgroundColor3 = Color3.fromRGB(14, 20, 40),
 		BackgroundTransparency = 0.15,
 		BorderSizePixel = 0,
@@ -744,6 +774,7 @@ local function createPanel(gui)
 	local title = text(30, 10, 120, 11, Enum.Font.GothamBold)
 	local info = text(150, 10, 68, 11, Enum.Font.Gotham, Enum.TextXAlignment.Right)
 	local name = text(12, 25, 206, 13, Enum.Font.GothamMedium)
+	local stab = text(12, 41, 206, 11, Enum.Font.GothamMedium)
 
 	local barBack = new("Frame", {
 		Position = UDim2.new(0, 12, 1, -5),
@@ -754,7 +785,7 @@ local function createPanel(gui)
 	local bar = new("Frame", { BorderSizePixel = 0, Size = UDim2.fromScale(0, 1) }, barBack)
 
 	return { frame = frame, stroke = stroke, icon = icon, title = title,
-		info = info, name = name, barBack = barBack, bar = bar }
+		info = info, name = name, stab = stab, barBack = barBack, bar = bar }
 end
 
 local function findIgnored()
@@ -792,7 +823,7 @@ local function updatePanel(gui, target)
 		else
 			color, title, name = COLOR_SEARCH, "MENCARI TARGET", "Belum ada musuh dekat"
 		end
-		info = "V6.5"
+		info = "V6.7"
 	end
 
 	p.stroke.Color = color
@@ -801,6 +832,16 @@ local function updatePanel(gui, target)
 	p.title.Text = title
 	p.name.Text = name
 	p.info.Text = info
+	if not CONFIG.Stabilizer then
+		p.stab.Text = "Penyetabil: MATI"
+		p.stab.TextColor3 = Color3.fromRGB(150, 155, 170)
+	elseif target and Runtime.boost then
+		p.stab.Text = "Penyetabil: CEPAT ⚡"
+		p.stab.TextColor3 = Color3.fromRGB(255, 200, 60)
+	else
+		p.stab.Text = "Penyetabil: SIAP"
+		p.stab.TextColor3 = Color3.fromRGB(90, 230, 130)
+	end
 	p.barBack.Visible = health ~= nil
 	p.bar.BackgroundColor3 = color
 	p.bar.Size = UDim2.fromScale(health or 0, 1)
@@ -885,12 +926,42 @@ local function resetAim()
 	Runtime.aimVelocity = Vector3.zero
 	Runtime.lastDesired = nil
 	Runtime.aimDir = nil
+	Runtime.boost = false
 end
 
 -- sudut dan sumbu putar dari arah a ke arah b
 local function turnBetween(a, b)
 	local axis = a:Cross(b)
 	return math.atan2(axis.Magnitude, a:Dot(b)), axis
+end
+
+-- true kalau kamu atau target lagi bergerak cepat
+local function updateStabilizer(wantedDir, dt)
+	if not CONFIG.Stabilizer then return false end
+	local _, root = getMyChar()
+	if not root or dt <= 0 then return false end
+
+	local flat = Vector3.new(1, 0, 1)
+	local speed = (root.AssemblyLinearVelocity * flat).Magnitude
+	local facing = root.CFrame.LookVector * flat
+	local turnRate = 0
+	if Runtime.lastFacing and facing.Magnitude > 0.05 then
+		turnRate = math.deg((turnBetween(Runtime.lastFacing, facing.Unit))) / dt
+	end
+	Runtime.lastFacing = facing.Magnitude > 0.05 and facing.Unit or nil
+
+	local targetRate = 0
+	if Runtime.lastDesired then
+		targetRate = math.deg((turnBetween(Runtime.lastDesired, wantedDir))) / dt
+	end
+
+	local now = os.clock()
+	if speed >= CONFIG.StabSpeed
+		or (speed > 6 and turnRate >= CONFIG.StabTurnDeg)
+		or targetRate >= CONFIG.StabTargetDeg then
+		Runtime.stabUntil = now + CONFIG.StabHold
+	end
+	return now < (Runtime.stabUntil or 0)
 end
 
 local function aimlockStep(dt)
@@ -962,11 +1033,15 @@ local function aimlockStep(dt)
 	local current = Runtime.aimDir or cam.CFrame.LookVector
 	local now = os.clock()
 
+	local boost = updateStabilizer(wantedDir, dt)
+	Runtime.boost = boost
+	if boost then turnSpeed = math.max(turnSpeed, CONFIG.StabTurnSpeed) end
+
 	-- 1) ikut gerak target: kamera digeser sebanyak target bergeser
 	if Runtime.aimChar == target.char and Runtime.lastDesired then
 		local moved, axis = turnBetween(Runtime.lastDesired, wantedDir)
 		-- lompatan besar (teleport / kamera tersentak) tidak diikuti mentah-mentah
-		if moved < math.rad(3) and axis.Magnitude > 1e-7 then
+		if moved < math.rad(boost and 12 or 3) and axis.Magnitude > 1e-7 then
 			current = CFrame.fromAxisAngle(axis.Unit, moved * CONFIG.FollowStrength)
 				:VectorToWorldSpace(current)
 		end
@@ -980,13 +1055,15 @@ local function aimlockStep(dt)
 	-- awal lock dibuat lebih lembut supaya tidak menyentak
 	smoothTime = smoothTime + 0.08 * math.max(0, 1 - (now - Runtime.lockStart) / 0.25)
 
+	if boost then smoothTime = math.min(smoothTime, CONFIG.StabSmooth) end
+
 	local left, axis = turnBetween(current, wantedDir)
 	if axis.Magnitude > 1e-7 then
 		local turn = math.min(left * (1 - math.exp(-dt / smoothTime)), math.rad(turnSpeed) * dt)
 		current = CFrame.fromAxisAngle(axis.Unit, turn):VectorToWorldSpace(current)
 	end
 	-- sudah hampir pas: tempel tepat di kepala
-	if turnBetween(current, wantedDir) < math.rad(CONFIG.SnapDegrees) then
+	if turnBetween(current, wantedDir) < math.rad(boost and CONFIG.SnapDegrees * 2 or CONFIG.SnapDegrees) then
 		current = wantedDir
 	end
 	Runtime.aimDir = current
@@ -1075,7 +1152,7 @@ local function activate()
 	RunService:BindToRenderStep(Runtime.renderBindName, Enum.RenderPriority.Last.Value, safeAimStep)
 	RunService:BindToRenderStep(Runtime.dotBindName, Enum.RenderPriority.Last.Value + 2, safeDotStep)
 
-	if DRX.Notify then DRX.Notify("🎯 Aimlock V6.5 ON") end
+	if DRX.Notify then DRX.Notify("🎯 Aimlock V6.7 ON") end
 	return true
 end
 
@@ -1129,4 +1206,221 @@ DRX.AimlockGetTarget = function()
 	return findNearestHeadTarget()
 end
 
-print("[DRX][aimlock] features/aimlock.lua V6.5 loaded.")
+print("[DRX][aimlock] features/aimlock.lua V6.7 loaded.")
+
+-- ═══════════════════════════════════════════════════════
+-- MODE SURVIVALIST (digabung, tidak perlu file terpisah)
+-- ═══════════════════════════════════════════════════════
+;(function()
+--========================================================
+-- features/survival.lua | DRX HUB | Fitur: Survivalist
+-- 1. Indikator HP   2. Pesan HP kritis (tanpa kedip)
+-- 3. Pengingat heal 4. Panah musuh (cuma belakang & dekat)
+--========================================================
+
+local Players    = game:GetService("Players")
+local RunService = game:GetService("RunService")
+
+local DRX = _G.DRX or {}
+_G.DRX = DRX
+
+-- matikan versi lama kalau script dijalankan ulang
+if DRX.SurvivalStop then pcall(DRX.SurvivalStop) end
+
+local Player = DRX.Player or Players.LocalPlayer
+local PlayerGui = Player:WaitForChild("PlayerGui")
+
+DRX.ToggleHandlers = DRX.ToggleHandlers or {}
+DRX.ToggleState    = DRX.ToggleState or {}
+
+local CONFIG = {
+	CriticalHP  = 0.20,  -- pesan kritis di bawah 20%
+	HealHP      = 0.50,  -- pengingat heal di bawah 50%
+	HealEvery   = 25,    -- jeda pengingat heal (detik)
+	ArrowRange  = 20,    -- panah cuma untuk musuh sedekat ini (stud)
+	ArrowRadius = 0.30,  -- jarak panah dari tengah layar
+	Ignore      = { "horse", "unicorn" },
+}
+
+local gui, hpLabel, message, arrow
+local conns, enemies = {}, {}
+local running = false
+local lastHeal, healUntil = 0, 0
+
+local function make(class, props, parent)
+	local obj = Instance.new(class)
+	for k, v in pairs(props) do obj[k] = v end
+	obj.Parent = parent
+	return obj
+end
+
+local function textBox(y, width, height, size)
+	local label = make("TextLabel", {
+		AnchorPoint = Vector2.new(1, 0), Position = UDim2.new(1, -12, 0, y),
+		Size = UDim2.fromOffset(width, height), TextSize = size,
+		Font = Enum.Font.GothamBold, TextColor3 = Color3.new(1, 1, 1),
+		BackgroundColor3 = Color3.fromRGB(15, 18, 28), BackgroundTransparency = 0.35,
+		BorderSizePixel = 0,
+	}, gui)
+	make("UICorner", { CornerRadius = UDim.new(0, 8) }, label)
+	return label
+end
+
+local function buildGui()
+	gui = make("ScreenGui", {
+		Name = "DRX_SURVIVAL", ResetOnSpawn = false,
+		IgnoreGuiInset = true, DisplayOrder = 50,
+	}, PlayerGui)
+	hpLabel = textBox(52, 130, 26, 14)
+	message = textBox(84, 200, 40, 12)
+	message.TextWrapped = true
+	message.Visible = false
+	arrow = make("TextLabel", {
+		AnchorPoint = Vector2.new(0.5, 0.5), Size = UDim2.fromOffset(26, 26),
+		BackgroundTransparency = 1, Text = "▲", TextSize = 22,
+		Font = Enum.Font.GothamBold, TextColor3 = Color3.fromRGB(255, 80, 80),
+		TextTransparency = 0.35, Visible = false,
+	}, gui)
+end
+
+-- daftar NPC disimpan, supaya tidak menyisir workspace tiap frame
+local function track(obj)
+	if obj:IsA("Humanoid") then enemies[obj] = true end
+end
+
+local function ignored(name)
+	name = string.lower(name)
+	for _, word in ipairs(CONFIG.Ignore) do
+		if string.find(name, word, 1, true) then return true end
+	end
+	return false
+end
+
+local function nearestBehind(root, cam)
+	local best, bestDist = nil, CONFIG.ArrowRange
+	local look = cam.CFrame.LookVector * Vector3.new(1, 0, 1)
+	for hum in pairs(enemies) do
+		local model = hum.Parent
+		if not model or not hum:IsDescendantOf(workspace) then
+			enemies[hum] = nil
+		elseif hum.Health > 0 and not Players:GetPlayerFromCharacter(model)
+			and not ignored(model.Name) then
+			local part = model:FindFirstChild("HumanoidRootPart") or model:FindFirstChild("Head")
+			if part then
+				local offset = part.Position - root.Position
+				local flat = offset * Vector3.new(1, 0, 1)
+				if offset.Magnitude < bestDist and flat:Dot(look) < 0 then
+					best, bestDist = part, offset.Magnitude
+				end
+			end
+		end
+	end
+	return best
+end
+
+local function step()
+	local char = Player.Character
+	local hum = char and char:FindFirstChildOfClass("Humanoid")
+	local root = char and char:FindFirstChild("HumanoidRootPart")
+	local cam = workspace.CurrentCamera
+	if not (hum and root and cam) or hum.Health <= 0 then
+		hpLabel.Visible, message.Visible, arrow.Visible = false, false, false
+		return
+	end
+
+	-- 1. indikator HP
+	local ratio = hum.Health / math.max(hum.MaxHealth, 1)
+	hpLabel.Visible = true
+	hpLabel.Text = string.format("HP %d%%", math.floor(ratio * 100 + 0.5))
+	hpLabel.TextColor3 = ratio <= CONFIG.CriticalHP and Color3.fromRGB(255, 80, 80)
+		or ratio <= CONFIG.HealHP and Color3.fromRGB(255, 190, 60)
+		or Color3.fromRGB(90, 230, 130)
+
+	-- 2 & 3. pesan kritis / pengingat heal
+	local now = os.clock()
+	if ratio <= CONFIG.CriticalHP then
+		message.Text = "⚠️ HP KRITIS, mundur!"
+		message.Visible = true
+	else
+		if ratio <= CONFIG.HealHP and now - lastHeal >= CONFIG.HealEvery then
+			lastHeal, healUntil = now, now + 4
+		end
+		message.Text = "🩹 Jangan lupa heal kalau sudah aman"
+		message.Visible = ratio <= CONFIG.HealHP and now < healUntil
+	end
+
+	-- 4. panah musuh dari belakang
+	local part = nearestBehind(root, cam)
+	if part then
+		local rel = cam.CFrame:PointToObjectSpace(part.Position)
+		local dir = Vector2.new(rel.X, math.max(rel.Z, 0.1))
+		dir = dir.Unit
+		local radius = gui.AbsoluteSize.Y * CONFIG.ArrowRadius
+		local center = gui.AbsoluteSize / 2
+		arrow.Position = UDim2.fromOffset(center.X + dir.X * radius, center.Y + dir.Y * radius)
+		arrow.Rotation = math.deg(math.atan2(dir.X, -dir.Y))
+		arrow.Visible = true
+	else
+		arrow.Visible = false
+	end
+end
+
+local function disable()
+	running = false
+	DRX.ToggleState.Survival = false
+	for _, c in ipairs(conns) do c:Disconnect() end
+	conns, enemies = {}, {}
+	if gui then gui:Destroy() gui = nil end
+	return true
+end
+
+local function enable()
+	if running then return true end
+	running = true
+	DRX.ToggleState.Survival = true
+	lastHeal, healUntil = 0, 0
+	buildGui()
+	for _, obj in ipairs(workspace:GetDescendants()) do track(obj) end
+	table.insert(conns, workspace.DescendantAdded:Connect(track))
+	table.insert(conns, RunService.RenderStepped:Connect(function()
+		local ok, err = pcall(step)
+		if not ok then
+			warn("[DRX][survival] " .. tostring(err))
+			disable()
+		end
+	end))
+	return true
+end
+
+DRX.SurvivalStop = disable
+
+DRX.ToggleHandlers.Survival = function(state)
+	if state then return enable() else return disable() end
+end
+
+local function register()
+	DRX.RegisterFeature("Survival", {
+		ToggleKey = "Survival",
+		Activate = enable,
+		Deactivate = disable,
+	})
+end
+
+if DRX.RegisterFeature then
+	register()
+else
+	-- dijalankan sebelum core.lua: daftar begitu core siap
+	task.spawn(function()
+		while not DRX.RegisterFeature do task.wait(0.5) end
+		register()
+	end)
+end
+
+local prevCleanup = DRX.CleanupBackend
+DRX.CleanupBackend = function()
+	if prevCleanup then pcall(prevCleanup) end
+	disable()
+end
+
+print("[DRX] Modul Survivalist dimuat.")
+end)()
