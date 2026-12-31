@@ -62,6 +62,7 @@ local Words = {
         AimLock = "Aimlock Kepala", AimLockDesc = "Kunci bidikan ke kepala musuh saat pegang senjata.",
         SunShield = "Sun Shield Vampir", SunShieldDesc = "Kebal sinar matahari + Minyak Ular & Perban.",
         TrainSpeed = "Kereta Cepat", TrainSpeedDesc = "Atur kecepatan kereta 200 km/jam.",
+        Survival = "Mode Survivalist", SurvivalDesc = "Info HP, pengingat heal, panah musuh belakang.",
         BringTitle = "Bring Item", BringDesc = "Pilih item lalu tekan Bring.",
         Search = "Cari nama item...", NotFound = "Item tidak ditemukan.",
         SettingTitle = "Pengaturan", SettingDesc = "Ubah tampilan secara langsung.",
@@ -77,6 +78,7 @@ local Words = {
         AimLock = "Head Aimlock", AimLockDesc = "Lock aim to enemy head while holding a weapon.",
         SunShield = "Vampire Sun Shield", SunShieldDesc = "Immune to sunlight + Snake Oil & Bandage.",
         TrainSpeed = "Fast Train", TrainSpeedDesc = "Set train speed to 200 km/h.",
+        Survival = "Survivalist Mode", SurvivalDesc = "HP info, heal reminder, rear enemy arrow.",
         BringTitle = "Bring Item", BringDesc = "Pick an item and press Bring.",
         Search = "Search item name...", NotFound = "No item found.",
         SettingTitle = "Settings", SettingDesc = "Change the appearance instantly.",
@@ -89,7 +91,7 @@ local Language, CurrentTheme, CurrentPage = "ID", "Electric Blue", "Information"
 local Theme = Themes[CurrentTheme]
 
 local ToggleState = DRX.ToggleState or {
-    CamLock = false, AimLock = false, SunShield = false, TrainSpeed = false
+    CamLock = false, AimLock = false, SunShield = false, TrainSpeed = false, Survival = false
 }
 DRX.ToggleState = ToggleState
 
@@ -387,6 +389,7 @@ function Pages.MainMenu()
     ToggleCard("AimLock", 2)
     ToggleCard("SunShield", 3)
     ToggleCard("TrainSpeed", 4)
+    ToggleCard("Survival", 5)
 end
 
 function Pages.BringItem()
