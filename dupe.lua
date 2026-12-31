@@ -1,5 +1,5 @@
 --========================================================
--- features/dupe.lua | DRX HUB V5.9
+-- features/dupe.lua | DRX HUB V6.0
 -- Fitur: ESP + Bring Item (datangi, masuk kantong, pulang)
 -- Dipanggil via DRX.SpawnItemSmart(nama, jumlah)
 --========================================================
@@ -16,6 +16,13 @@ local CONFIG = {
 	SackSize     = 10,
 	FlySpeed     = 60,   -- stud per detik, kecilkan kalau ditarik balik oleh server
 	Refresh      = 1,    -- ESP diperbarui tiap sekian detik
+
+	ItemFolder   = "RuntimeItems", -- folder item di workspace (kalau tidak ada, cari di semua)
+	MaxItemSize  = 15,   -- lebih besar dari ini dianggap bangunan, bukan item
+	SettleTime   = 0.35, -- diam sebentar setelah sampai, supaya server tahu posisimu
+	StoreTimeout = 1.5,  -- batas tunggu item masuk kantong
+	MaxTries     = 2,    -- percobaan per item sebelum dilewati
+	HomeRadius   = 15,   -- item sedekat ini dari base dianggap sudah di base
 }
 
 local ItemKeys = {
@@ -33,6 +40,9 @@ local ItemKeys = {
 	["gold bar"]       = { "gold_bar" },
 }
 local GUNS = { ["revolver"] = true, ["shotgun"] = true, ["rifle"] = true }
+
+-- nama yang mengandung kata ini adalah bangunan/pajangan, bukan item
+local NOT_ITEMS = { "mine", "storage", "house", "shop", "building", "station", "sign" }
 
 local Players = game:GetService("Players")
 local RunService = game:GetService("RunService")
@@ -60,6 +70,9 @@ end
 local function matches(obj, name)
 	local low = string.lower(obj.Name)
 	if low:find("bond", 1, true) then return false end
+	for _, word in ipairs(NOT_ITEMS) do
+		if low:find(word, 1, true) then return false end
+	end
 	if GUNS[name] and (low:find("ammo", 1, true) or low:find("shell", 1, true)) then
 		return false
 	end
@@ -83,15 +96,35 @@ local function ownedBySomeone(obj)
 	return false
 end
 
+-- item asli: ada bendanya, ukurannya kecil, dan tidak sedang dipegang NPC
+local function isRealItem(obj)
+	if obj:IsA("BasePart") then
+		local size = obj.Size
+		if math.max(size.X, size.Y, size.Z) > CONFIG.MaxItemSize then return false end
+	else
+		if not obj:FindFirstChildWhichIsA("BasePart", true) then return false end
+		local size = obj:GetExtentsSize()
+		if math.max(size.X, size.Y, size.Z) > CONFIG.MaxItemSize then return false end
+	end
+	local model = obj:FindFirstAncestorOfClass("Model")
+	while model and model ~= workspace do
+		if model:FindFirstChildOfClass("Humanoid") then return false end
+		model = model:FindFirstAncestorOfClass("Model")
+	end
+	return true
+end
+
 local function findItems(name)
 	local list = {}
 	local templates = workspace:FindFirstChild("ObjectModels")
-	for _, obj in ipairs(workspace:GetDescendants()) do
+	local source = workspace:FindFirstChild(CONFIG.ItemFolder) or workspace
+	for _, obj in ipairs(source:GetDescendants()) do
 		if (obj:IsA("Model") or obj:IsA("BasePart"))
 			and matches(obj, name)
-			and not (obj.Parent ~= workspace and matches(obj.Parent, name))
+			and not (obj.Parent ~= source and matches(obj.Parent, name))
 			and not (templates and obj:IsDescendantOf(templates))
-			and not ownedBySomeone(obj) then
+			and not ownedBySomeone(obj)
+			and isRealItem(obj) then
 			table.insert(list, obj)
 		end
 	end
@@ -176,6 +209,7 @@ DRX.StartItemESP = function(displayName) startESP(string.lower(tostring(displayN
 DRX.ClearItemESP = clearESP
 
 -- ═══════════ GERAK HALUS ═══════════
+-- position: Vector3, atau fungsi yang mengembalikan Vector3 (base yang bergerak)
 -- carry: barang yang ikut dibawa (opsional)
 local function flyTo(position, carry)
 	local _, hrp = DRX.GetChar()
@@ -185,9 +219,10 @@ local function flyTo(position, carry)
 		local dt = RunService.Heartbeat:Wait()
 		local _, root, hum = DRX.GetChar()
 		if not root or not hum or hum.Health <= 0 then return false end
-		local offset = position - root.Position
+		local goal = type(position) == "function" and position() or position
+		local offset = goal - root.Position
 		local step = CONFIG.FlySpeed * dt
-		local nextPos = offset.Magnitude <= step and position or root.Position + offset.Unit * step
+		local nextPos = offset.Magnitude <= step and goal or root.Position + offset.Unit * step
 		local flat = Vector3.new(offset.X, 0, offset.Z)
 		if flat.Magnitude > 0.5 then
 			root.CFrame = CFrame.lookAt(nextPos, nextPos + flat)
@@ -197,7 +232,7 @@ local function flyTo(position, carry)
 		if carry and carry.Parent then
 			carry:PivotTo(root.CFrame * CFrame.new(0, 0, -4))
 		end
-		if nextPos == position then return true end
+		if nextPos == goal then return true end
 	end
 	return false
 end
@@ -237,10 +272,31 @@ local function storeItem(obj)
 	if not remote or not before or not getSack() then return false end
 	local parent = obj.Parent
 	remote:FireServer(obj)
-	task.wait(0.7)
-	if obj.Parent ~= parent then return true end
-	local now = getPos(obj)
-	return now ~= nil and (now - before).Magnitude > 50
+	local started = os.clock()
+	repeat
+		task.wait(0.1)
+		if obj.Parent ~= parent then return true end
+		local now = getPos(obj)
+		if now and (now - before).Magnitude > 50 then return true end
+	until os.clock() - started >= CONFIG.StoreTimeout
+	return false
+end
+
+-- ═══════════ BASE ═══════════
+-- base diikat ke lantai yang diinjak, jadi ikut bergerak kalau itu kereta
+local function makeHome(hrp)
+	local params = RaycastParams.new()
+	params.FilterType = Enum.RaycastFilterType.Exclude
+	params.FilterDescendantsInstances = { DRX.Player.Character }
+	local hit = workspace:Raycast(hrp.Position, Vector3.new(0, -12, 0), params)
+	local floor = hit and hit.Instance:IsA("BasePart") and hit.Instance or nil
+	local start = hrp.CFrame
+	local offset = floor and floor.CFrame:ToObjectSpace(start)
+
+	return function()
+		if floor and floor.Parent then return (floor.CFrame * offset).Position end
+		return start.Position
+	end
 end
 
 -- ═══════════ ALUR BRING ═══════════
@@ -250,7 +306,7 @@ local function nearest(name, tried, home)
 	local best, bestDist
 	for _, obj in ipairs(findItems(name)) do
 		local pos = getPos(obj)
-		if pos and not tried[obj] and (pos - home.Position).Magnitude > 15 then
+		if pos and (tried[obj] or 0) < CONFIG.MaxTries and (pos - home()).Magnitude > CONFIG.HomeRadius then
 			local d = (pos - hrp.Position).Magnitude
 			if not bestDist or d < bestDist then best, bestDist = obj, d end
 		end
@@ -276,7 +332,7 @@ local function run(name, label, count, home)
 	local function unload()
 		if stored == 0 then return end
 		DRX.Notify("Pulang, menjatuhkan " .. stored .. " " .. label)
-		if not flyTo(home.Position) then return end
+		if not flyTo(home) then return end
 		release()
 		local remote = getRemote("DropItem")
 		if remote and getSack() then
@@ -291,34 +347,47 @@ local function run(name, label, count, home)
 	while done < count and not cancel do
 		local obj = nearest(name, tried, home)
 		if not obj then break end
-		tried[obj] = true
+		tried[obj] = (tried[obj] or 0) + 1
 
 		local pos = getPos(obj)
-		if not flyTo(pos + Vector3.new(0, 2, 3)) then break end
+		-- percobaan kedua mendekat dari sisi lain
+		local side = tried[obj] == 1 and Vector3.new(0, 2, 3) or Vector3.new(0, 4, -3)
+		if not flyTo(pos + side) then break end
+		task.wait(CONFIG.SettleTime)
 		local cam = workspace.CurrentCamera
 		if cam then cam.CFrame = CFrame.lookAt(cam.CFrame.Position, pos) end
 
-		if obj.Parent then
+		if not obj.Parent or not isRealItem(obj) then
+			table.insert(report, label .. " sudah tidak ada saat didatangi")
+		else
 			local ok = sack and storeItem(obj)
-			if ok then
-				stored = stored + 1
+			-- kantong mungkin penuh: pulang kosongkan dulu, item ini dicoba lagi
+			if sack and not ok and stored > 0 then
+				tried[obj] = tried[obj] - 1
+				unload()
 			else
-				table.insert(report, "gagal kantong: " .. (obj.Parent and describe(obj) or "hilang"))
-				-- cadangan: geser pulang (sudah terbukti lewat tes)
-				if obj.Parent then
-					Remotes.StartDrag:FireServer(obj)
-					task.wait(0.4)
-					local arrived = flyTo(home.Position, obj)
-					Remotes.StopDrag:FireServer()
-					task.wait(0.4)
-					ok = arrived and obj.Parent and (getPos(obj) - home.Position).Magnitude < 20
+				if ok then
+					stored = stored + 1
+				else
+					table.insert(report, "gagal kantong: " .. (obj.Parent and describe(obj) or "hilang"))
+					-- cadangan: geser pulang (sudah terbukti lewat tes)
+					if obj.Parent then
+						Remotes.StartDrag:FireServer(obj)
+						task.wait(0.4)
+						local arrived = flyTo(home, obj)
+						Remotes.StopDrag:FireServer()
+						-- tunggu server: kalau ditolak, item kembali ke tempat lama
+						task.wait(1.2)
+						ok = arrived and obj.Parent ~= nil and (getPos(obj) - home()).Magnitude < 20
+						if not ok then table.insert(report, "gagal geser: " .. obj.Name) end
+					end
 				end
+				if ok then
+					done = done + 1
+					DRX.Notify(string.format("📦 %s %d/%d", label, done, count))
+				end
+				if stored >= CONFIG.SackSize then unload() end
 			end
-			if ok then
-				done = done + 1
-				DRX.Notify(string.format("📦 %s %d/%d", label, done, count))
-			end
-			if stored >= CONFIG.SackSize then unload() end
 		end
 	end
 
@@ -359,13 +428,13 @@ function DRX.SpawnItemSmart(displayName, count)
 	if not loadRemotes() then return 0, 0, 0 end
 
 	busy, cancel = true, false
-	local home = hrp.CFrame
+	local home = makeHome(hrp)
 	DRX.Notify("ESP: " .. found .. " " .. displayName .. " terlihat")
 	task.spawn(function()
 		local ok, result = pcall(run, name, displayName, count, home)
 		-- pulang dengan halus, juga saat dibatalkan
 		cancel = false
-		pcall(flyTo, home.Position)
+		pcall(flyTo, home)
 		release()
 		busy = false
 		if ok then
@@ -381,5 +450,5 @@ end
 
 DRX.SpawnPhysicalItem = DRX.SpawnItemSmart
 
-print("[DRX][dupe] features/dupe.lua V5.9 loaded.")
-task.delay(3, function() DRX.Notify("📦 Bring V5.9 siap") end)
+print("[DRX][dupe] features/dupe.lua V6.0 loaded.")
+task.delay(3, function() DRX.Notify("📦 Bring V6.0 siap") end)
