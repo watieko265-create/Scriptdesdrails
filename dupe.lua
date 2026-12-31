@@ -1,5 +1,5 @@
 --========================================================
--- features/dupe.lua | DRX HUB V6.4
+-- features/dupe.lua | DRX HUB V6.5
 -- Fitur: ESP + Bring Item (datangi, masuk kantong, pulang)
 -- Dipanggil via DRX.SpawnItemSmart(nama, jumlah)
 --========================================================
@@ -14,8 +14,8 @@ local CONFIG = {
 	DefaultCount = 10,
 	MaxCount     = 20,
 	SackSize     = 10,
-	FlySpeed     = 60,   -- kecepatan saat menggeser item / batas terendah
-	TravelSpeed  = 160,  -- kecepatan perjalanan jauh (turun sendiri kalau ditarik server)
+	FlySpeed     = 90,   -- kecepatan saat menggeser item / batas terendah
+	TravelSpeed  = 220,  -- kecepatan perjalanan jauh (turun sendiri kalau ditarik server)
 	SearchSpeed  = 28,   -- kecepatan halus saat dekat item / di dalam bangunan
 	NearDistance = 25,   -- jarak mulai melambat (stud)
 	Refresh      = 1,    -- ESP diperbarui tiap sekian detik
@@ -29,9 +29,10 @@ local CONFIG = {
 
 	-- Mode sisir: keliling kalau item di sekitar sudah habis
 	Sweep        = true,
-	SweepMax     = 1500, -- jarak terjauh dari base (stud) ke depan dan belakang rel
-	SweepStep    = 250,  -- jarak antar titik sisir
-	SweepWait    = 0.8,  -- tunggu game memuat bangunan (detik)
+	SweepMax     = 5000, -- jarak terjauh ke depan dari base (stud)
+	Forward      = Vector3.new(0, 0, -1), -- arah depan rel; kalau terbalik ganti jadi (0, 0, 1)
+	UseSack      = false, -- true = coba kantong dulu sebelum geser
+	SweepWait    = 0.3,  -- tunggu game memuat bangunan (detik)
 	MinHealth    = 0.5,  -- darah di bawah setengah = berhenti dan pulang
 	BuildingFolders = { "TownBuildings", "Towns", "RandomBuildings" },
 }
@@ -283,13 +284,19 @@ DRX.ClearItemESP = clearESP
 -- carry: barang yang ikut dibawa (opsional)
 local travelSpeed = CONFIG.TravelSpeed
 
-local function flyTo(position, carry, gentle)
+local function flyTo(position, carry, gentle, stopCheck)
 	local _, hrp = DRX.GetChar()
 	if not hrp then return false end
 	hrp.Anchored = true
 	local lastSet
+	local nextCheck = 0
 	while not cancel do
 		local dt = RunService.Heartbeat:Wait()
+		-- cek sambil terbang, berhenti begitu ketemu
+		if stopCheck and os.clock() >= nextCheck then
+			nextCheck = os.clock() + 0.2
+			if stopCheck() then return true end
+		end
 		local _, root, hum = DRX.GetChar()
 		if not root or not hum or hum.Health <= 0 then return false end
 		local goal = type(position) == "function" and position() or position
@@ -407,27 +414,15 @@ local function healthy()
 	return hum ~= nil and hum.Health > hum.MaxHealth * CONFIG.MinHealth
 end
 
--- arah rel: dua potongan rel yang paling berjauhan
-local function trackAxis()
-	local folder = workspace:FindFirstChild("RailSegments")
-	local points = {}
-	for _, segment in ipairs(folder and folder:GetChildren() or {}) do
-		local pos = getPos(segment)
-		if pos then table.insert(points, pos) end
-	end
-	local axis, longest = nil, 0
-	for i = 1, #points do
-		for j = i + 1, #points do
-			local d = points[j] - points[i]
-			local flat = Vector3.new(d.X, 0, d.Z)
-			if flat.Magnitude > longest then axis, longest = flat.Unit, flat.Magnitude end
-		end
-	end
-	return axis
+-- minta game memuat area tanpa membuat karakter berhenti
+local function preload(position)
+	task.spawn(function()
+		pcall(function() DRX.Player:RequestStreamAroundAsync(position, 3) end)
+	end)
 end
 
 local function visit(position)
-	pcall(function() DRX.Player:RequestStreamAroundAsync(position, 3) end)
+	preload(position)
 	if cancel or not flyTo(position) then return false end
 	task.wait(CONFIG.SweepWait)
 	return true
@@ -442,7 +437,9 @@ local function nextBuilding(visited, home)
 		local folder = workspace:FindFirstChild(folderName)
 		for _, building in ipairs(folder and folder:GetChildren() or {}) do
 			local pos = not visited[building] and getPos(building)
-			if pos and (pos - home()).Magnitude <= CONFIG.SweepMax then
+			-- hanya bangunan di depan base
+			local ahead = pos and (pos - home()):Dot(CONFIG.Forward)
+			if pos and ahead > -100 and ahead <= CONFIG.SweepMax then
 				local d = (pos - hrp.Position).Magnitude
 				if not bestDist or d < bestDist then best, bestDist = building, d end
 			end
@@ -498,16 +495,25 @@ local function explore(name, tried, home, sweep)
 			sweep.progress[building] = index
 			if index >= #points then sweep.visited[building] = true end
 		else
-			-- tidak ada bangunan baru: maju menyusuri rel, lalu ke belakang
-			local axis = sweep.axis
-			if not axis then return false end
-			sweep.distance = sweep.distance + CONFIG.SweepStep
-			if sweep.distance > CONFIG.SweepMax then
-				if sweep.side < 0 then return false end
-				sweep.side, sweep.distance = -1, CONFIG.SweepStep
-			end
-			DRX.Notify("Menyisir " .. (sweep.side > 0 and "arah 1: " or "arah 2: ") .. sweep.distance .. " stud")
-			if not visit(home() + axis * (sweep.side * sweep.distance) + Vector3.new(0, 15, 0)) then return false end
+			-- tidak ada bangunan baru: terbang terus ke depan tanpa jeda
+			local _, hrp = DRX.GetChar()
+			if not hrp then return false end
+			local ahead = (hrp.Position - home()):Dot(CONFIG.Forward)
+			if ahead >= CONFIG.SweepMax - 1 then return false end
+
+			DRX.Notify("Mencari bangunan di depan...")
+			local goal = home() + CONFIG.Forward * CONFIG.SweepMax + Vector3.new(0, 15, 0)
+			local lastLoad = 0
+			local arrived = flyTo(goal, nil, false, function()
+				local _, root = DRX.GetChar()
+				if root and os.clock() - lastLoad >= 1 then
+					lastLoad = os.clock()
+					preload(root.Position + CONFIG.Forward * 400)
+				end
+				return not healthy() or nearest(name, tried, home) ~= nil
+					or nextBuilding(sweep.visited, home) ~= nil
+			end)
+			if not arrived then return false end
 		end
 
 		if nearest(name, tried, home) then return true end
@@ -527,9 +533,9 @@ local function run(name, label, count, home)
 	travelSpeed = CONFIG.TravelSpeed
 	local tried, stored, done = {}, 0, 0
 	local report = {}
-	if not getRemote("StoreItem") then table.insert(report, "remote StoreItem tidak ada") end
-	local sack = getSack()
-	if not sack then
+	if CONFIG.UseSack and not getRemote("StoreItem") then table.insert(report, "remote StoreItem tidak ada") end
+	local sack = CONFIG.UseSack and getSack() or nil
+	if CONFIG.UseSack and not sack then
 		DRX.Notify("Kantong tidak ketemu, barang digeser satu per satu")
 	end
 
@@ -548,7 +554,7 @@ local function run(name, label, count, home)
 		stored = 0
 	end
 
-	local sweep = { visited = {}, progress = {}, distance = 0, side = 1, axis = trackAxis() }
+	local sweep = { visited = {}, progress = {} }
 	local storeFails = 0
 
 	while done < count and not cancel do
@@ -584,7 +590,9 @@ local function run(name, label, count, home)
 					-- kantong dua kali gagal: langsung pakai geser saja
 					storeFails = storeFails + 1
 					if storeFails >= 2 then sack = nil end
-					table.insert(report, "gagal kantong: " .. (obj.Parent and describe(obj) or "hilang"))
+					if CONFIG.UseSack then
+						table.insert(report, "gagal kantong: " .. (obj.Parent and describe(obj) or "hilang"))
+					end
 					-- cadangan: geser pulang (sudah terbukti lewat tes)
 					if obj.Parent then
 						Remotes.StartDrag:FireServer(obj)
@@ -666,5 +674,5 @@ end
 
 DRX.SpawnPhysicalItem = DRX.SpawnItemSmart
 
-print("[DRX][dupe] features/dupe.lua V6.4 loaded.")
-task.delay(3, function() DRX.Notify("📦 Bring V6.4 siap") end)
+print("[DRX][dupe] features/dupe.lua V6.5 loaded.")
+task.delay(3, function() DRX.Notify("📦 Bring V6.5 siap") end)
