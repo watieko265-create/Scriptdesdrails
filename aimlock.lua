@@ -1,5 +1,5 @@
 --========================================================
--- features/aimlock.lua | DRX HUB V6.7
+-- features/aimlock.lua | DRX HUB V6.9
 -- Fitur: Aimlock Senjata — titik merah di target depan + lock kepala halus anti-getar
 --        + Lead Prediction adaptif untuk musuh yang geraknya sulit ditebak
 -- ToggleKey: "AimLock" (sesuai ui.lua)
@@ -21,7 +21,7 @@ local LocalPlayer = DRX.Player or Players.LocalPlayer
 -- KONFIGURASI
 -- ═══════════════════════════════════════════════════════
 local CONFIG = {
-	MaxRange = 25,             -- cuma lock musuh sedekat ini (stud)
+	MaxRange = 35,             -- cuma lock musuh sedekat ini (stud)
 	MaxFovDegrees = 60,        -- batas KIRI-KANAN saja; atas-bawah bebas
 	SwitchMargin = 6,          -- ganti target kalau yang baru lebih dekat sekian stud
 
@@ -95,7 +95,7 @@ local CONFIG = {
 
 	CloseRange = 12,           -- musuh sedekat ini dibidik lebih sigap
 	CloseSmooth = 0.06,
-	MinLeadDistance = 40,      -- lebih dekat dari ini tanpa prediksi (bidik pas di kepala)
+	MinLeadDistance = 20,      -- lebih dekat dari ini tanpa prediksi (bidik pas di kepala)
 	DragPixels = 6,            -- geser sejauh ini = aim dilepas sampai jari diangkat
 
 	RequireGunEquipped = true,
@@ -113,6 +113,7 @@ local CONFIG = {
 	PickAngle = 20,            -- seberapa dekat ke tengah layar (derajat)
 
 	ShowPanel = true,          -- kotak "TERKUNCI / nama target"
+	AutoTurn = true,           -- langsung putar ke musuh dari arah mana pun (false = cuma depan)
 	TurnToAttacker = false,    -- true = kamera boleh diputar ke penyerang di samping/belakang
 	SnapDegrees = 1.5,         -- selisih sekecil ini langsung ditempel pas
 	FollowStrength = 1,        -- seberapa nempel mengikuti gerak target (0-1)
@@ -444,7 +445,7 @@ local function checkTarget(char, hum, cam, myPos, sticky, skipWall)
 	if toTarget.Magnitude < 0.25 then return nil end
 	local fov = sticky and CONFIG.StickyFovDegrees or CONFIG.MaxFovDegrees
 	-- penyerang tetap dikunci walau ada di samping atau belakang
-	if not (CONFIG.TurnToAttacker and isAttacking(hum, dist)) then
+	if not (CONFIG.AutoTurn or (CONFIG.TurnToAttacker and isAttacking(hum, dist))) then
 		-- dibandingkan mendatar, jadi layar boleh mengarah ke bawah atau ke atas
 		local look = ((sticky and Runtime.aimDir) or cam.CFrame.LookVector) * Vector3.new(1, 0, 1)
 		local flat = toTarget * Vector3.new(1, 0, 1)
@@ -477,8 +478,10 @@ local function findNearestHeadTarget()
 			trackApproach(hum, model, myHrp.Position)
 			local dist, head, aimPos = checkTarget(model, hum, cam, myHrp.Position, false, true)
 			if dist then
+				local dir = (aimPos - cam.CFrame.Position).Unit
+				local away = math.deg(math.acos(math.clamp(cam.CFrame.LookVector:Dot(dir), -1, 1)))
 				table.insert(candidates, { char = model, hum = hum, head = head, aimPos = aimPos,
-					dist = dist, name = model.Name, score = getScore(model.Name, dist, hum) })
+					dist = dist, name = model.Name, score = getScore(model.Name, dist, hum) + away / 6 })
 			end
 		end
 	end
@@ -823,7 +826,7 @@ local function updatePanel(gui, target)
 		else
 			color, title, name = COLOR_SEARCH, "MENCARI TARGET", "Belum ada musuh dekat"
 		end
-		info = "V6.7"
+		info = "V6.9"
 	end
 
 	p.stroke.Color = color
@@ -836,10 +839,10 @@ local function updatePanel(gui, target)
 		p.stab.Text = "Penyetabil: MATI"
 		p.stab.TextColor3 = Color3.fromRGB(150, 155, 170)
 	elseif target and Runtime.boost then
-		p.stab.Text = "Penyetabil: CEPAT ⚡"
+		p.stab.Text = "Penyetabil: CEPAT ⚡ · V6.9"
 		p.stab.TextColor3 = Color3.fromRGB(255, 200, 60)
 	else
-		p.stab.Text = "Penyetabil: SIAP"
+		p.stab.Text = "Penyetabil: SIAP · V6.9"
 		p.stab.TextColor3 = Color3.fromRGB(90, 230, 130)
 	end
 	p.barBack.Visible = health ~= nil
@@ -1057,10 +1060,20 @@ local function aimlockStep(dt)
 
 	if boost then smoothTime = math.min(smoothTime, CONFIG.StabSmooth) end
 
-	local left, axis = turnBetween(current, wantedDir)
-	if axis.Magnitude > 1e-7 then
+	-- kiri-kanan dan atas-bawah diputar bersamaan, lewat jalan terpendek
+	local yaw = math.atan2(-current.X, -current.Z)
+	local pitch = math.asin(math.clamp(current.Y, -1, 1))
+	local yawLeft = math.atan2(-wantedDir.X, -wantedDir.Z) - yaw
+	yawLeft = (yawLeft + math.pi) % (2 * math.pi) - math.pi
+	local pitchLeft = math.asin(math.clamp(wantedDir.Y, -1, 1)) - pitch
+
+	local left = math.sqrt(yawLeft * yawLeft + pitchLeft * pitchLeft)
+	if left > 1e-6 then
 		local turn = math.min(left * (1 - math.exp(-dt / smoothTime)), math.rad(turnSpeed) * dt)
-		current = CFrame.fromAxisAngle(axis.Unit, turn):VectorToWorldSpace(current)
+		yaw = yaw + yawLeft * turn / left
+		pitch = pitch + pitchLeft * turn / left
+		current = Vector3.new(-math.sin(yaw) * math.cos(pitch), math.sin(pitch),
+			-math.cos(yaw) * math.cos(pitch))
 	end
 	-- sudah hampir pas: tempel tepat di kepala
 	if turnBetween(current, wantedDir) < math.rad(boost and CONFIG.SnapDegrees * 2 or CONFIG.SnapDegrees) then
@@ -1152,7 +1165,7 @@ local function activate()
 	RunService:BindToRenderStep(Runtime.renderBindName, Enum.RenderPriority.Last.Value, safeAimStep)
 	RunService:BindToRenderStep(Runtime.dotBindName, Enum.RenderPriority.Last.Value + 2, safeDotStep)
 
-	if DRX.Notify then DRX.Notify("🎯 Aimlock V6.7 ON") end
+	if DRX.Notify then DRX.Notify("🎯 Aimlock V6.9 ON") end
 	return true
 end
 
@@ -1206,7 +1219,7 @@ DRX.AimlockGetTarget = function()
 	return findNearestHeadTarget()
 end
 
-print("[DRX][aimlock] features/aimlock.lua V6.7 loaded.")
+print("[DRX][aimlock] features/aimlock.lua V6.9 loaded.")
 
 -- ═══════════════════════════════════════════════════════
 -- MODE SURVIVALIST (digabung, tidak perlu file terpisah)
