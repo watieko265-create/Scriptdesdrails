@@ -42,7 +42,7 @@ end
 
 local function textBox(y, width, height, size)
 	local label = make("TextLabel", {
-		AnchorPoint = Vector2.new(0.5, 0), Position = UDim2.new(0.5, 0, 0, y),
+		AnchorPoint = Vector2.new(1, 0), Position = UDim2.new(1, -12, 0, y),
 		Size = UDim2.fromOffset(width, height), TextSize = size,
 		Font = Enum.Font.GothamBold, TextColor3 = Color3.new(1, 1, 1),
 		BackgroundColor3 = Color3.fromRGB(15, 18, 28), BackgroundTransparency = 0.35,
@@ -58,7 +58,8 @@ local function buildGui()
 		IgnoreGuiInset = true, DisplayOrder = 50,
 	}, PlayerGui)
 	hpLabel = textBox(52, 130, 26, 14)
-	message = textBox(84, 260, 30, 13)
+	message = textBox(84, 200, 40, 12)
+	message.TextWrapped = true
 	message.Visible = false
 	arrow = make("TextLabel", {
 		AnchorPoint = Vector2.new(0.5, 0.5), Size = UDim2.fromOffset(26, 26),
@@ -183,12 +184,22 @@ DRX.ToggleHandlers.Survival = function(state)
 	if state then return enable() else return disable() end
 end
 
-if DRX.RegisterFeature then
+local function register()
 	DRX.RegisterFeature("Survival", {
 		ToggleKey = "Survival",
 		Activate = enable,
 		Deactivate = disable,
 	})
+end
+
+if DRX.RegisterFeature then
+	register()
+else
+	-- dijalankan sebelum core.lua: daftar begitu core siap
+	task.spawn(function()
+		while not DRX.RegisterFeature do task.wait(0.5) end
+		register()
+	end)
 end
 
 local prevCleanup = DRX.CleanupBackend
