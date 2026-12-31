@@ -1,5 +1,5 @@
 --========================================================
--- features/dupe.lua | DRX HUB V6.3
+-- features/dupe.lua | DRX HUB V6.4
 -- Fitur: ESP + Bring Item (datangi, masuk kantong, pulang)
 -- Dipanggil via DRX.SpawnItemSmart(nama, jumlah)
 --========================================================
@@ -14,7 +14,10 @@ local CONFIG = {
 	DefaultCount = 10,
 	MaxCount     = 20,
 	SackSize     = 10,
-	FlySpeed     = 60,   -- stud per detik, kecilkan kalau ditarik balik oleh server
+	FlySpeed     = 60,   -- kecepatan saat menggeser item / batas terendah
+	TravelSpeed  = 160,  -- kecepatan perjalanan jauh (turun sendiri kalau ditarik server)
+	SearchSpeed  = 28,   -- kecepatan halus saat dekat item / di dalam bangunan
+	NearDistance = 25,   -- jarak mulai melambat (stud)
 	Refresh      = 1,    -- ESP diperbarui tiap sekian detik
 
 	ItemFolders  = { "ObjectModels", "RuntimeItems" }, -- folder item (kalau tidak ada, cari di semua)
@@ -278,17 +281,34 @@ DRX.ClearItemESP = clearESP
 -- ═══════════ GERAK HALUS ═══════════
 -- position: Vector3, atau fungsi yang mengembalikan Vector3 (base yang bergerak)
 -- carry: barang yang ikut dibawa (opsional)
-local function flyTo(position, carry)
+local travelSpeed = CONFIG.TravelSpeed
+
+local function flyTo(position, carry, gentle)
 	local _, hrp = DRX.GetChar()
 	if not hrp then return false end
 	hrp.Anchored = true
+	local lastSet
 	while not cancel do
 		local dt = RunService.Heartbeat:Wait()
 		local _, root, hum = DRX.GetChar()
 		if not root or not hum or hum.Health <= 0 then return false end
 		local goal = type(position) == "function" and position() or position
 		local offset = goal - root.Position
-		local step = CONFIG.FlySpeed * dt
+		-- posisi berubah sendiri = ditarik server, jadi pelankan
+		if lastSet and (root.Position - lastSet).Magnitude > 15 and travelSpeed > CONFIG.FlySpeed then
+			travelSpeed = math.max(CONFIG.FlySpeed, travelSpeed * 0.7)
+			DRX.Notify("Ditarik server, kecepatan jadi " .. math.floor(travelSpeed))
+		end
+		-- jauh = cepat, dekat atau di dalam bangunan = halus
+		local speed = travelSpeed
+		if carry then
+			speed = CONFIG.FlySpeed
+		elseif gentle then
+			speed = CONFIG.SearchSpeed
+		elseif offset.Magnitude < CONFIG.NearDistance then
+			speed = CONFIG.SearchSpeed + (travelSpeed - CONFIG.SearchSpeed) * (offset.Magnitude / CONFIG.NearDistance)
+		end
+		local step = speed * dt
 		local nextPos = offset.Magnitude <= step and goal or root.Position + offset.Unit * step
 		local flat = Vector3.new(offset.X, 0, offset.Z)
 		if flat.Magnitude > 0.5 then
@@ -296,6 +316,7 @@ local function flyTo(position, carry)
 		else
 			root.CFrame = CFrame.new(nextPos) * root.CFrame.Rotation
 		end
+		lastSet = nextPos
 		if carry and carry.Parent then
 			carry:PivotTo(root.CFrame * CFrame.new(0, 0, -4))
 		end
@@ -430,6 +451,27 @@ local function nextBuilding(visited, home)
 	return best
 end
 
+-- titik-titik di dalam bangunan: tengah, empat sudut, lalu lantai atas
+local function searchPoints(building)
+	if not building:IsA("Model") then
+		local pos = getPos(building)
+		return pos and { pos + Vector3.new(0, 4, 0) } or {}
+	end
+	local cf, size = building:GetBoundingBox()
+	local x, z = math.min(size.X * 0.3, 30), math.min(size.Z * 0.3, 30)
+	local floor = -size.Y / 2 + 5
+	local heights = { floor }
+	if size.Y > 22 then table.insert(heights, floor + 12) end
+
+	local points = {}
+	for _, y in ipairs(heights) do
+		for _, spot in ipairs({ { 0, 0 }, { -x, -z }, { x, -z }, { x, z }, { -x, z } }) do
+			table.insert(points, (cf * CFrame.new(spot[1], y, spot[2])).Position)
+		end
+	end
+	return points
+end
+
 -- keliling sampai ada item baru; false kalau semua sudah disisir
 local function explore(name, tried, home, sweep)
 	while not cancel do
@@ -440,8 +482,21 @@ local function explore(name, tried, home, sweep)
 
 		local building = nextBuilding(sweep.visited, home)
 		if building then
-			sweep.visited[building] = true
-			if not visit(getPos(building) + Vector3.new(0, 8, 0)) then return false end
+			local points = searchPoints(building)
+			local index = sweep.progress[building] or 0
+			if index == 0 then
+				-- menuju bangunan dengan cepat
+				if points[1] and not visit(points[1]) then return false end
+				index = 1
+			end
+			-- menyisir ruangan dengan halus, berhenti begitu ada item
+			while index < #points and not cancel and healthy() and not nearest(name, tried, home) do
+				index = index + 1
+				if not flyTo(points[index], nil, true) then return false end
+				task.wait(0.25)
+			end
+			sweep.progress[building] = index
+			if index >= #points then sweep.visited[building] = true end
 		else
 			-- tidak ada bangunan baru: maju menyusuri rel, lalu ke belakang
 			local axis = sweep.axis
@@ -469,6 +524,7 @@ local function describe(obj)
 end
 
 local function run(name, label, count, home)
+	travelSpeed = CONFIG.TravelSpeed
 	local tried, stored, done = {}, 0, 0
 	local report = {}
 	if not getRemote("StoreItem") then table.insert(report, "remote StoreItem tidak ada") end
@@ -492,7 +548,7 @@ local function run(name, label, count, home)
 		stored = 0
 	end
 
-	local sweep = { visited = {}, distance = 0, side = 1, axis = trackAxis() }
+	local sweep = { visited = {}, progress = {}, distance = 0, side = 1, axis = trackAxis() }
 	local storeFails = 0
 
 	while done < count and not cancel do
@@ -610,5 +666,5 @@ end
 
 DRX.SpawnPhysicalItem = DRX.SpawnItemSmart
 
-print("[DRX][dupe] features/dupe.lua V6.3 loaded.")
-task.delay(3, function() DRX.Notify("📦 Bring V6.3 siap") end)
+print("[DRX][dupe] features/dupe.lua V6.4 loaded.")
+task.delay(3, function() DRX.Notify("📦 Bring V6.4 siap") end)
