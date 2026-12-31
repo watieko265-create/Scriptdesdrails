@@ -1,5 +1,5 @@
 --========================================================
--- features/aimlock.lua | DRX HUB V6.0
+-- features/aimlock.lua | DRX HUB V6.3
 -- Fitur: Aimlock Senjata — titik merah di target depan + lock kepala halus anti-getar
 --        + Lead Prediction adaptif untuk musuh yang geraknya sulit ditebak
 -- ToggleKey: "AimLock" (sesuai ui.lua)
@@ -25,8 +25,8 @@ local CONFIG = {
 	MaxFovDegrees = 70,        -- hanya target di depan layar
 	SwitchMargin = 6,          -- ganti target kalau yang baru lebih dekat sekian stud
 
-	SmoothTime = 0.18,         -- waktu naik ke kepala/dada (makin besar makin lembut)
-	MaxTurnDegPerSec = 180,    -- batas kecepatan putar saat menuju target
+	SmoothTime = 0.09,         -- waktu naik ke kepala/dada (makin besar makin lembut)
+	MaxTurnDegPerSec = 360,    -- batas kecepatan putar saat menuju target
 	HeadVerticalOffset = 0,    -- geser titik bidik ke atas/bawah
 	ManualHold = 0.15,         -- jeda aim setelah layar digeser (detik)
 	WallCheck = true,          -- jangan kunci target di balik tembok
@@ -46,7 +46,7 @@ local CONFIG = {
 	MaxLeadStuds = 4,          -- batas jauh titik bidik dari kepala
 	MinPredictSpeed = 2,       -- musuh lebih lambat dari ini tidak diprediksi
 	TeleportSpeed = 90,        -- lebih cepat dari ini dianggap teleport
-	VerticalLeadScale = 0.3,   -- lompatan diprediksi sedikit saja
+	VerticalLeadScale = 0,     -- lompatan diprediksi sedikit saja
 	LeadSmooth = 0.07,         -- kehalusan perubahan prediksi
 
 	-- Profil musuh sulit (dicek berurutan, cocokkan dari nama model)
@@ -54,14 +54,14 @@ local CONFIG = {
 	-- range = jarak lock khusus, maxLead = batas prediksi khusus
 	-- priority = didahulukan (dianggap lebih dekat sekian stud)
 	EnemyProfiles = {
-		{ keyword = "werewolf", lead = 1.25, smooth = 0.14 },
-		{ keyword = "wolf",     lead = 1.15, smooth = 0.14 },
-		{ keyword = "cowboy",   lead = 1.10, smooth = 0.14,
+		{ keyword = "werewolf", lead = 1.25, smooth = 0.09 },
+		{ keyword = "wolf",     lead = 1.15, smooth = 0.09 },
+		{ keyword = "cowboy",   lead = 1.10, smooth = 0.085,
 		  range = 120, maxLead = 8, priority = 60 },
-		{ keyword = "outlaw",   lead = 1.10, smooth = 0.14,
+		{ keyword = "outlaw",   lead = 1.10, smooth = 0.085,
 		  range = 120, maxLead = 8, priority = 60 },
-		{ keyword = "vampire",  lead = 1.10, smooth = 0.16 },
-		{ keyword = "runner",   lead = 1.10, smooth = 0.16 },
+		{ keyword = "vampire",  lead = 1.10, smooth = 0.09 },
+		{ keyword = "runner",   lead = 1.10, smooth = 0.09 },
 	},
 	DefaultLeadScale = 0.6,    -- musuh di luar profil: prediksi ringan
 
@@ -77,7 +77,7 @@ local CONFIG = {
 	-- Deteksi penyerang
 	ApproachSpeed = 4,         -- musuh mendekatimu secepat ini (stud/detik) = menyerang
 	AttackMemory = 1.5,        -- status menyerang diingat selama (detik)
-	AttackerTurnDegPerSec = 300, -- putar lebih cepat ke penyerang
+	AttackerTurnDegPerSec = 480, -- putar lebih cepat ke penyerang
 	RangedKeywords = { "outlaw", "cowboy", "soldier", "captain", "goliath" },
 
 	-- Anti pindah-pindah target (penyebab bidikan loncat)
@@ -93,7 +93,28 @@ local CONFIG = {
 	ArrowCount = 4,
 	ArrowRadius = 0.36,        -- jarak dari tengah layar (bagian dari tinggi layar)
 
+	CloseRange = 12,           -- musuh sedekat ini dibidik lebih sigap
+	CloseSmooth = 0.06,
+	MinLeadDistance = 40,      -- lebih dekat dari ini tanpa prediksi (bidik pas di kepala)
+	DragPixels = 2,            -- geser sejauh ini = aim dilepas sampai jari diangkat
+
 	RequireGunEquipped = true,
+
+	-- URUTAN YANG DIUTAMAKAN (paling atas = nomor satu). Silakan tukar posisinya
+	PriorityOrder = {
+		"cowboy", "outlaw", "soldier",   -- penembak
+		"werewolf", "vampire",
+		"runner",
+		"armored",
+		"walker", "zombie",
+	},
+	SwitchDelay = 0.5,         -- paling cepat ganti target setelah sekian detik
+	PickByLook = true,         -- geser ke musuh lalu lepas = dia yang dikunci
+	PickAngle = 20,            -- seberapa dekat ke tengah layar (derajat)
+
+	ShowPanel = false,         -- kotak "TERKUNCI / nama target"
+	ShowArrows = false,        -- panah penunjuk penyerang di luar layar
+	BaseSmooth = 0.05,         -- redam gerak musuh yang patah-patah (0 = mati)
 
 	GunKeywords = {
 		"gun", "revolver", "pistol", "shotgun", "rifle", "sniper", "carbine",
@@ -101,7 +122,7 @@ local CONFIG = {
 	},
 
 	CrosshairSize = 10,
-	CrosshairColor = Color3.fromRGB(80, 160, 255),     -- biru = terkunci
+	CrosshairColor = Color3.fromRGB(255, 35, 35),      -- merah = terkunci
 	CrosshairIdleColor = Color3.fromRGB(255, 255, 255), -- putih = belum lock
 	CrosshairOutline = Color3.fromRGB(255, 255, 255),
 
@@ -128,6 +149,9 @@ local Runtime = {
 	aimVelocity = Vector3.zero,
 	aimError = Vector3.zero,
 	lookTouches = {},
+	dragging = {},      -- jari yang sedang menggeser kamera
+	gunCheckAt = -math.huge,
+	gunEquipped = false,
 	panel = nil,
 	reported = {},      -- nama NPC yang tidak dikenali (dicetak sekali)
 	npcs = {},          -- [Humanoid] = Model
@@ -139,6 +163,10 @@ local Runtime = {
 	history = {},        -- { {t, pos}, ... }
 	lead = Vector3.zero,
 	headOffset = nil,
+	smoothBase = nil,
+	seenAt = 0,          -- kapan target terakhir benar-benar terlihat
+	choosing = false,    -- habis digeser, pilih sesuai arah pandang
+	manualPick = nil,
 
 	-- deteksi penyerang
 	motion = setmetatable({}, { __mode = "k" }),      -- [Humanoid] = { t, pos }
@@ -186,7 +214,7 @@ local function isGunTool(tool)
 	return false
 end
 
-local function hasEquippedGun()
+local function scanEquippedGun()
 	if not CONFIG.RequireGunEquipped then
 		return true
 	end
@@ -202,13 +230,29 @@ local function hasEquippedGun()
 	return false
 end
 
+-- hasil cek disimpan sebentar supaya tidak memindai berkali-kali per frame
+local function hasEquippedGun()
+	if os.clock() - Runtime.gunCheckAt >= 0.2 then
+		Runtime.gunCheckAt = os.clock()
+		Runtime.gunEquipped = scanEquippedGun()
+	end
+	return Runtime.gunEquipped
+end
+
+-- mayat / ragdoll: darah habis atau badan sudah rebah
+local function isDown(char, hum)
+	if hum.Health <= 1 or hum:GetState() == Enum.HumanoidStateType.Dead then return true end
+	local root = char:FindFirstChild("HumanoidRootPart")
+	return root ~= nil and root.CFrame.UpVector.Y < 0.4
+end
+
 -- ═══════════════════════════════════════════════════════
 -- HELPER — CARI TARGET KEPALA DI DEPAN
 -- ═══════════════════════════════════════════════════════
 -- Hanya NPC yang dibidik, pemain lain tidak
 local function isValidTarget(char, hum)
 	if not char or not char.Parent or not hum or not hum.Parent then return false end
-	if hum.Health <= 0 then return false end
+	if isDown(char, hum) then return false end
 	if Players:GetPlayerFromCharacter(char) then return false end
 	local nameLow = string.lower(char.Name)
 	for _, kw in ipairs(CONFIG.IgnoreKeywords) do
@@ -316,11 +360,20 @@ local function trackDamage(myHum, myPos)
 	end
 end
 
--- makin kecil makin didahulukan
+local function getRank(name)
+	local low = string.lower(name)
+	for index, keyword in ipairs(CONFIG.PriorityOrder) do
+		if low:find(keyword, 1, true) then return index end
+	end
+	return #CONFIG.PriorityOrder + 1
+end
+
+-- makin kecil makin didahulukan:
+-- yang sudah menempel, lalu urutan prioritas (penyerang didulukan), lalu jarak
 local function getScore(name, dist, hum)
-	if isAttacking(hum, dist) then return dist - 1000 end
-	local profile = findProfile(name)
-	return dist - (profile and profile.priority or 0)
+	if dist <= CONFIG.DangerRange then return dist - 100000 end
+	local bonus = isAttacking(hum, dist) and 500 or 0
+	return getRank(name) * 1000 - bonus + dist
 end
 
 -- kuda tidak dianggap tembok, supaya penunggangnya tetap bisa dikunci
@@ -408,35 +461,48 @@ local function findNearestHeadTarget()
 		end
 	end
 
-	-- tahan target lama supaya tidak loncat-loncat
-	local old = Runtime.target
-	if old and (not best or old.char ~= best.char) then
-		local dist, head, aimPos = checkTarget(old.char, old.hum, cam, myHrp.Position, true)
-		local keep = false
-		if dist then
-			if not best then
-				keep = true
-			elseif best.dist > CONFIG.DangerRange and os.clock() - Runtime.lockStart < CONFIG.MinLockTime then
-				keep = true
-			else
-				local margin = CONFIG.SwitchMargin + best.dist * CONFIG.SwitchDistanceRatio
-				keep = getScore(old.name, dist, old.hum) - getScore(best.name, best.dist, best.hum) < margin
+	-- habis digeser: kunci musuh yang paling dekat ke tengah layar
+	if Runtime.choosing and os.clock() - Runtime.lastManualLookTime >= CONFIG.ManualHold then
+		Runtime.choosing = false
+		local look = cam.CFrame.LookVector
+		local limit = math.cos(math.rad(CONFIG.PickAngle))
+		for _, c in ipairs(candidates) do
+			local dot = look:Dot((c.aimPos - cam.CFrame.Position).Unit)
+			if dot > limit and isVisible(cam.CFrame.Position, c.aimPos, c.char) then
+				limit, best = dot, c
+				Runtime.manualPick = c.char
 			end
-		end
-		if keep then
-			best = { char = old.char, hum = old.hum, head = head, aimPos = aimPos, dist = dist, name = old.name }
 		end
 	end
 
-	-- toleransi sebentar kalau target ketutup sesaat (saat lari/lompat)
-	if best then
-		Runtime.lastSeen = os.clock()
-	elseif old and os.clock() - Runtime.lastSeen < CONFIG.LostGrace and old.head.Parent
-		and old.hum.Health > 0
-		and (old.head.Position - myHrp.Position).Magnitude <= getRange(old.name) + CONFIG.StickyRangeBonus then
-		local _, extra = getHead(old.char)
-		old.aimPos = old.head.Position + (extra or Vector3.zero) + Vector3.new(0, CONFIG.HeadVerticalOffset, 0)
-		best = old
+	-- SATU TARGET SAMPAI MATI, supaya tidak bolak-balik
+	local old = Runtime.target
+	local now = os.clock()
+	if old then
+		local dist, head, aimPos = checkTarget(old.char, old.hum, cam, myHrp.Position, true)
+		if dist then
+			Runtime.seenAt = now
+			local switch = false
+			if best and best.char ~= old.char and now - Runtime.lockStart >= CONFIG.SwitchDelay then
+				-- darurat: ada yang menempel dan jauh lebih dekat
+				local emergency = best.dist <= CONFIG.DangerRange and dist - best.dist > 4
+				-- musuh dengan prioritas lebih tinggi muncul (tidak berlaku untuk pilihanmu sendiri)
+				local higher = old.char ~= Runtime.manualPick and getRank(best.name) < getRank(old.name)
+				switch = emergency or higher
+			end
+			if not switch then
+				best = { char = old.char, hum = old.hum, head = head, aimPos = aimPos, dist = dist, name = old.name }
+			end
+		elseif now - Runtime.seenAt < CONFIG.LostGrace and old.head.Parent and not isDown(old.char, old.hum)
+			and (old.head.Position - myHrp.Position).Magnitude <= getRange(old.name) + CONFIG.StickyRangeBonus then
+			-- ketutup sebentar: tetap di target yang sama
+			local _, extra = getHead(old.char)
+			old.aimPos = old.head.Position + (extra or Vector3.zero) + Vector3.new(0, CONFIG.HeadVerticalOffset, 0)
+			best = old
+		end
+	end
+	if best and (not old or old.char ~= best.char) then
+		Runtime.seenAt = now
 	end
 
 	if best and Runtime.motionChar == best.char then
@@ -461,6 +527,7 @@ local function resetMotion()
 	Runtime.history = {}
 	Runtime.lead = Vector3.zero
 	Runtime.headOffset = nil
+	Runtime.smoothBase = nil
 end
 
 local function getProfile(name)
@@ -512,7 +579,6 @@ local function predictAim(target, dt)
 	else
 		Runtime.headOffset = offset
 	end
-	local basePos = root.Position + Runtime.headOffset
 
 	local now = os.clock()
 	local history = Runtime.history
@@ -528,11 +594,24 @@ local function predictAim(target, dt)
 		table.remove(history, 1)
 	end
 
+	-- posisi badan diramal dari kecepatannya lalu dikoreksi pelan, supaya
+	-- gerak patah-patah jadi mulus tapi tidak ketinggalan
+	local rootPos = root.Position
+	local smooth = Runtime.smoothBase
+	if smooth and CONFIG.BaseSmooth > 0 and (smooth - rootPos).Magnitude < 4 then
+		smooth = smooth + velocityOver(history, 0.15) * dt
+		smooth = smooth:Lerp(rootPos, 1 - math.exp(-dt / CONFIG.BaseSmooth))
+	else
+		smooth = rootPos
+	end
+	Runtime.smoothBase = smooth
+	local basePos = smooth + Runtime.headOffset
+
 	local wanted = Vector3.zero
 	if CONFIG.Prediction then
 		local recent = velocityOver(history, 0.12)
 		local longer = velocityOver(history, 0.3)
-		if recent.Magnitude > CONFIG.MinPredictSpeed then
+		if recent.Magnitude > CONFIG.MinPredictSpeed and target.dist >= CONFIG.MinLeadDistance then
 			-- yakin = arah gerak konsisten; zig-zag / belok mendadak = prediksi dikecilkan
 			local confidence = 0.5
 			if longer.Magnitude > CONFIG.MinPredictSpeed then
@@ -612,7 +691,7 @@ end
 -- ═══════════════════════════════════════════════════════
 -- PANEL STATUS
 -- ═══════════════════════════════════════════════════════
-local COLOR_SEARCH = Color3.fromRGB(80, 160, 255)
+local COLOR_SEARCH = Color3.fromRGB(255, 35, 35)
 local COLOR_LOCK   = COLOR_SEARCH
 local COLOR_IGNORE = COLOR_SEARCH
 
@@ -677,7 +756,7 @@ local function findIgnored()
 	local name, best = nil, math.huge
 	for hum, model in pairs(Runtime.npcs) do
 		local part = model:FindFirstChild("HumanoidRootPart")
-		if part and hum.Health > 0 and not isValidTarget(model, hum)
+		if part and not isDown(model, hum) and not isValidTarget(model, hum)
 			and not Players:GetPlayerFromCharacter(model) then
 			local d = (part.Position - root.Position).Magnitude
 			if d < best and d <= math.max(getRange(model.Name), CONFIG.MaxRange) then name, best = model.Name, d end
@@ -706,7 +785,7 @@ local function updatePanel(gui, target)
 		else
 			color, title, name = COLOR_SEARCH, "MENCARI TARGET", "Belum ada musuh dekat"
 		end
-		info = "V6.0"
+		info = "V6.3"
 	end
 
 	p.stroke.Color = color
@@ -720,7 +799,7 @@ local function updatePanel(gui, target)
 	p.bar.Size = UDim2.fromScale(health or 0, 1)
 end
 
--- Panah biru di tepi layar: menunjuk penyerang yang tidak terlihat
+-- Panah merah di tepi layar: menunjuk penyerang yang tidak terlihat
 local function updateArrows(gui, cam)
 	local used = 0
 	local view = cam.ViewportSize
@@ -775,8 +854,8 @@ local function updateRedDot()
 
 	gui.Enabled = hasEquippedGun()
 	local target = Runtime.target
-	updatePanel(gui, target)
-	updateArrows(gui, cam)
+	if CONFIG.ShowPanel then updatePanel(gui, target) end
+	if CONFIG.ShowArrows then updateArrows(gui, cam) end
 	if target and target.head and target.head.Parent then
 		-- titik merah menunjukkan titik yang benar-benar dibidik (termasuk prediksi)
 		local pos, onScreen = cam:WorldToViewportPoint(target.predictedPos or target.head.Position)
@@ -822,8 +901,25 @@ local function aimlockStep(dt)
 	local aimPos = predictAim(target, dt)
 	target.predictedPos = aimPos
 
+	for input in pairs(Runtime.dragging) do
+		if input.UserInputState == Enum.UserInputState.End
+			or input.UserInputState == Enum.UserInputState.Cancel then
+			Runtime.dragging[input] = nil
+			Runtime.lookTouches[input] = nil
+		else
+			Runtime.lastManualLookTime = os.clock()
+		end
+	end
+
 	if os.clock() - Runtime.lastManualLookTime < CONFIG.ManualHold then
+		Runtime.sweepSpeed = nil
 		resetAim()
+		if CONFIG.PickByLook then
+			-- lepaskan kunci lama, nanti pilih ulang sesuai arah pandang
+			Runtime.target = nil
+			Runtime.manualPick = nil
+			Runtime.choosing = true
+		end
 		return
 	end
 
@@ -867,6 +963,7 @@ local function aimlockStep(dt)
 	-- pegas teredam pada selisihnya: naik halus, lalu nempel pas di kepala
 	-- walaupun target bergerak
 	local _, smoothTime = getProfile(target.name)
+	if target.dist <= CONFIG.CloseRange then smoothTime = CONFIG.CloseSmooth end
 	local omega = 2 / smoothTime
 	local x = omega * dt
 	local decay = 1 / (1 + x + 0.48 * x * x + 0.235 * x * x * x)
@@ -939,20 +1036,27 @@ local function activate()
 
 	-- hanya geseran layar yang menjeda aim, tombol tembak/lompat tidak
 	Runtime.lookTouches = {}
+	Runtime.dragging = {}
 	table.insert(Runtime.conns, UIS.InputBegan:Connect(function(input, processed)
 		local cam = workspace.CurrentCamera
 		if not cam or processed or input.UserInputType ~= Enum.UserInputType.Touch then return end
 		if input.Position.X >= cam.ViewportSize.X * 0.4 then
-			Runtime.lookTouches[input] = true
+			Runtime.lookTouches[input] = { start = input.Position }
 		end
 	end))
 	table.insert(Runtime.conns, UIS.InputEnded:Connect(function(input)
 		Runtime.lookTouches[input] = nil
+		Runtime.dragging[input] = nil
 	end))
 	table.insert(Runtime.conns, UIS.InputChanged:Connect(function(input)
 		local isSwipe = Runtime.lookTouches[input]
 		local isMouse = input.UserInputType == Enum.UserInputType.MouseMovement
-		if (isSwipe or isMouse) and (math.abs(input.Delta.X) > 2.5 or math.abs(input.Delta.Y) > 2.5) then
+		-- geseran pelan juga dihitung: total jarak dari titik sentuh awal
+		if isSwipe and (input.Position - isSwipe.start).Magnitude > CONFIG.DragPixels then
+			Runtime.dragging[input] = true
+			Runtime.lastManualLookTime = os.clock()
+		end
+		if isMouse and (math.abs(input.Delta.X) > 2.5 or math.abs(input.Delta.Y) > 2.5) then
 			Runtime.lastManualLookTime = os.clock()
 		end
 	end))
@@ -960,7 +1064,7 @@ local function activate()
 	RunService:BindToRenderStep(Runtime.renderBindName, Enum.RenderPriority.Last.Value, safeAimStep)
 	RunService:BindToRenderStep(Runtime.dotBindName, Enum.RenderPriority.Last.Value + 2, safeDotStep)
 
-	if DRX.Notify then DRX.Notify("🎯 Aimlock V6.0 ON") end
+	if DRX.Notify then DRX.Notify("🎯 Aimlock V6.3 ON") end
 	return true
 end
 
