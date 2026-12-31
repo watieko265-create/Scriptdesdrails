@@ -1,5 +1,5 @@
 --========================================================
--- features/aimlock.lua | DRX HUB V6.3
+-- features/aimlock.lua | DRX HUB V6.4
 -- Fitur: Aimlock Senjata — titik merah di target depan + lock kepala halus anti-getar
 --        + Lead Prediction adaptif untuk musuh yang geraknya sulit ditebak
 -- ToggleKey: "AimLock" (sesuai ui.lua)
@@ -22,7 +22,7 @@ local LocalPlayer = DRX.Player or Players.LocalPlayer
 -- ═══════════════════════════════════════════════════════
 local CONFIG = {
 	MaxRange = 25,             -- cuma lock musuh sedekat ini (stud)
-	MaxFovDegrees = 70,        -- hanya target di depan layar
+	MaxFovDegrees = 35,        -- hanya target di depan layar
 	SwitchMargin = 6,          -- ganti target kalau yang baru lebih dekat sekian stud
 
 	SmoothTime = 0.09,         -- waktu naik ke kepala/dada (makin besar makin lembut)
@@ -32,7 +32,7 @@ local CONFIG = {
 	WallCheck = true,          -- jangan kunci target di balik tembok
 
 	-- Tetap nempel: batas lebih longgar untuk target yang sudah terkunci
-	StickyFovDegrees = 95,
+	StickyFovDegrees = 55,
 	StickyRangeBonus = 5,
 	LostGrace = 0.35,          -- toleransi kalau target ketutup sesaat (detik)
 	HeadSmooth = 0.08,         -- redam goyangan kepala akibat animasi lari
@@ -108,11 +108,14 @@ local CONFIG = {
 		"armored",
 		"walker", "zombie",
 	},
-	SwitchDelay = 0.5,         -- paling cepat ganti target setelah sekian detik
+	SwitchDelay = 0.9,         -- paling cepat ganti target setelah sekian detik
 	PickByLook = true,         -- geser ke musuh lalu lepas = dia yang dikunci
 	PickAngle = 20,            -- seberapa dekat ke tengah layar (derajat)
 
-	ShowPanel = false,         -- kotak "TERKUNCI / nama target"
+	ShowPanel = true,          -- kotak "TERKUNCI / nama target"
+	TurnToAttacker = false,    -- true = kamera boleh diputar ke penyerang di samping/belakang
+	FollowStrength = 0.85,     -- seberapa nempel mengikuti gerak target (0-1)
+
 	ShowArrows = false,        -- panah penunjuk penyerang di luar layar
 	BaseSmooth = 0.05,         -- redam gerak musuh yang patah-patah (0 = mati)
 
@@ -391,6 +394,9 @@ local function isVisible(camPos, aimPos, char)
 	local params = RaycastParams.new()
 	params.FilterType = Enum.RaycastFilterType.Exclude
 	local ignore = { LocalPlayer.Character, char }
+	for _, model in pairs(Runtime.npcs) do
+		table.insert(ignore, model)
+	end
 	for _ = 1, CONFIG.WallCheckSteps do
 		params.FilterDescendantsInstances = ignore
 		local hit = workspace:Raycast(camPos, aimPos - camPos, params)
@@ -420,7 +426,7 @@ local function checkTarget(char, hum, cam, myPos, sticky, skipWall)
 	if toTarget.Magnitude < 0.25 then return nil end
 	local fov = sticky and CONFIG.StickyFovDegrees or CONFIG.MaxFovDegrees
 	-- penyerang tetap dikunci walau ada di samping atau belakang
-	if not isAttacking(hum, dist) and cam.CFrame.LookVector:Dot(toTarget.Unit) < math.cos(math.rad(fov)) then
+	if not (CONFIG.TurnToAttacker and isAttacking(hum, dist)) and cam.CFrame.LookVector:Dot(toTarget.Unit) < math.cos(math.rad(fov)) then
 		return nil
 	end
 	if not skipWall and not isVisible(camPos, aimPos, char) then return nil end
@@ -485,7 +491,7 @@ local function findNearestHeadTarget()
 			local switch = false
 			if best and best.char ~= old.char and now - Runtime.lockStart >= CONFIG.SwitchDelay then
 				-- darurat: ada yang menempel dan jauh lebih dekat
-				local emergency = best.dist <= CONFIG.DangerRange and dist - best.dist > 4
+				local emergency = best.dist <= CONFIG.DangerRange and dist - best.dist > 5
 				-- musuh dengan prioritas lebih tinggi muncul (tidak berlaku untuk pilihanmu sendiri)
 				local higher = old.char ~= Runtime.manualPick and getRank(best.name) < getRank(old.name)
 				switch = emergency or higher
@@ -785,7 +791,7 @@ local function updatePanel(gui, target)
 		else
 			color, title, name = COLOR_SEARCH, "MENCARI TARGET", "Belum ada musuh dekat"
 		end
-		info = "V6.3"
+		info = "V6.4"
 	end
 
 	p.stroke.Color = color
@@ -876,6 +882,13 @@ local function resetAim()
 	Runtime.aimPoint = nil
 	Runtime.aimChar = nil
 	Runtime.aimVelocity = Vector3.zero
+	Runtime.lastDesired = nil
+end
+
+-- sudut dan sumbu putar dari arah a ke arah b
+local function turnBetween(a, b)
+	local axis = a:Cross(b)
+	return math.atan2(axis.Magnitude, a:Dot(b)), axis
 end
 
 local function aimlockStep(dt)
@@ -931,7 +944,7 @@ local function aimlockStep(dt)
 	local look = cam.CFrame.LookVector
 	local wantedDir = (aimPos - camPos).Unit
 	local angle = math.acos(math.clamp(look:Dot(wantedDir), -1, 1))
-	if angle > math.rad(50) then
+	if CONFIG.TurnToAttacker and angle > math.rad(50) then
 		local axis = look:Cross(wantedDir)
 		if axis.Magnitude < 0.001 then axis = Vector3.yAxis end
 		local turn = math.min(angle, math.rad(turnSpeed) * dt)
@@ -942,45 +955,34 @@ local function aimlockStep(dt)
 		return
 	end
 
-	if Runtime.aimChar ~= target.char then
-		-- selisih antara arah pandang sekarang dan kepala target
-		local from = camPos + cam.CFrame.LookVector * (aimPos - camPos).Magnitude
-		if Runtime.aimPoint then from = Runtime.aimPoint end
-		Runtime.aimError = from - aimPos
-		Runtime.aimVelocity = Vector3.zero
-		Runtime.aimChar = target.char
+	local current = cam.CFrame.LookVector
+	local now = os.clock()
 
-		-- lanjutkan laju putaran supaya tidak tersendat
-		if Runtime.sweepSpeed and Runtime.aimError.Magnitude > 0.001 then
-			local _, smooth = getProfile(target.name)
-			local speed = math.min(Runtime.sweepSpeed * (aimPos - camPos).Magnitude,
-				Runtime.aimError.Magnitude * (2 / smooth) * 0.5)
-			Runtime.aimVelocity = -Runtime.aimError.Unit * speed
+	-- 1) ikut gerak target: kamera digeser sebanyak target bergeser
+	if Runtime.aimChar == target.char and Runtime.lastDesired then
+		local moved, axis = turnBetween(Runtime.lastDesired, wantedDir)
+		-- lompatan besar (teleport / kamera tersentak) tidak diikuti mentah-mentah
+		if moved < math.rad(3) and axis.Magnitude > 1e-7 then
+			current = CFrame.fromAxisAngle(axis.Unit, moved * CONFIG.FollowStrength)
+				:VectorToWorldSpace(current)
 		end
-		Runtime.sweepSpeed = nil
 	end
+	Runtime.aimChar = target.char
+	Runtime.lastDesired = wantedDir
 
-	-- pegas teredam pada selisihnya: naik halus, lalu nempel pas di kepala
-	-- walaupun target bergerak
+	-- 2) sisa selisih dikejar halus, tanpa pernah kelewatan (tidak bisa mantul)
 	local _, smoothTime = getProfile(target.name)
 	if target.dist <= CONFIG.CloseRange then smoothTime = CONFIG.CloseSmooth end
-	local omega = 2 / smoothTime
-	local x = omega * dt
-	local decay = 1 / (1 + x + 0.48 * x * x + 0.235 * x * x * x)
-	local temp = (Runtime.aimVelocity + Runtime.aimError * omega) * dt
-	Runtime.aimVelocity = (Runtime.aimVelocity - temp * omega) * decay
-	local newError = (Runtime.aimError + temp) * decay
+	-- awal lock dibuat lebih lembut supaya tidak menyentak
+	smoothTime = smoothTime + 0.08 * math.max(0, 1 - (now - Runtime.lockStart) / 0.25)
 
-	-- batasi kecepatan putar saat mendekati target (tidak mengganggu tracking)
-	local step = newError - Runtime.aimError
-	local maxStep = math.rad(turnSpeed) * dt * (aimPos - camPos).Magnitude
-	if step.Magnitude > maxStep then
-		newError = Runtime.aimError + step.Unit * maxStep
+	local left, axis = turnBetween(current, wantedDir)
+	if axis.Magnitude > 1e-7 then
+		local turn = math.min(left * (1 - math.exp(-dt / smoothTime)), math.rad(turnSpeed) * dt)
+		current = CFrame.fromAxisAngle(axis.Unit, turn):VectorToWorldSpace(current)
 	end
-	Runtime.aimError = newError
-	Runtime.aimPoint = aimPos + Runtime.aimError
 
-	cam.CFrame = CFrame.lookAt(camPos, Runtime.aimPoint, Vector3.yAxis)
+	cam.CFrame = CFrame.lookAt(camPos, camPos + current, Vector3.yAxis)
 end
 
 -- ═══════════════════════════════════════════════════════
@@ -1064,7 +1066,7 @@ local function activate()
 	RunService:BindToRenderStep(Runtime.renderBindName, Enum.RenderPriority.Last.Value, safeAimStep)
 	RunService:BindToRenderStep(Runtime.dotBindName, Enum.RenderPriority.Last.Value + 2, safeDotStep)
 
-	if DRX.Notify then DRX.Notify("🎯 Aimlock V6.3 ON") end
+	if DRX.Notify then DRX.Notify("🎯 Aimlock V6.4 ON") end
 	return true
 end
 
@@ -1118,4 +1120,4 @@ DRX.AimlockGetTarget = function()
 	return findNearestHeadTarget()
 end
 
-print("[DRX][aimlock] features/aimlock.lua loaded.")
+print("[DRX][aimlock] features/aimlock.lua V6.4 loaded.")
