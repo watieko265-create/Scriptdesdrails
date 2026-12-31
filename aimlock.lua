@@ -1,5 +1,5 @@
 --========================================================
--- features/aimlock.lua | DRX HUB V6.4
+-- features/aimlock.lua | DRX HUB V6.5
 -- Fitur: Aimlock Senjata — titik merah di target depan + lock kepala halus anti-getar
 --        + Lead Prediction adaptif untuk musuh yang geraknya sulit ditebak
 -- ToggleKey: "AimLock" (sesuai ui.lua)
@@ -25,16 +25,16 @@ local CONFIG = {
 	MaxFovDegrees = 35,        -- hanya target di depan layar
 	SwitchMargin = 6,          -- ganti target kalau yang baru lebih dekat sekian stud
 
-	SmoothTime = 0.09,         -- waktu naik ke kepala/dada (makin besar makin lembut)
+	SmoothTime = 0.07,         -- waktu naik ke kepala/dada (makin besar makin lembut)
 	MaxTurnDegPerSec = 360,    -- batas kecepatan putar saat menuju target
 	HeadVerticalOffset = 0,    -- geser titik bidik ke atas/bawah
 	ManualHold = 0.15,         -- jeda aim setelah layar digeser (detik)
 	WallCheck = true,          -- jangan kunci target di balik tembok
 
 	-- Tetap nempel: batas lebih longgar untuk target yang sudah terkunci
-	StickyFovDegrees = 55,
-	StickyRangeBonus = 5,
-	LostGrace = 0.35,          -- toleransi kalau target ketutup sesaat (detik)
+	StickyFovDegrees = 80,
+	StickyRangeBonus = 15,
+	LostGrace = 1.5,           -- toleransi kalau target ketutup sesaat (detik)
 	HeadSmooth = 0.08,         -- redam goyangan kepala akibat animasi lari
 
 	-- Lead Prediction
@@ -96,7 +96,7 @@ local CONFIG = {
 	CloseRange = 12,           -- musuh sedekat ini dibidik lebih sigap
 	CloseSmooth = 0.06,
 	MinLeadDistance = 40,      -- lebih dekat dari ini tanpa prediksi (bidik pas di kepala)
-	DragPixels = 2,            -- geser sejauh ini = aim dilepas sampai jari diangkat
+	DragPixels = 6,            -- geser sejauh ini = aim dilepas sampai jari diangkat
 
 	RequireGunEquipped = true,
 
@@ -114,7 +114,8 @@ local CONFIG = {
 
 	ShowPanel = true,          -- kotak "TERKUNCI / nama target"
 	TurnToAttacker = false,    -- true = kamera boleh diputar ke penyerang di samping/belakang
-	FollowStrength = 0.85,     -- seberapa nempel mengikuti gerak target (0-1)
+	SnapDegrees = 1.5,         -- selisih sekecil ini langsung ditempel pas
+	FollowStrength = 1,        -- seberapa nempel mengikuti gerak target (0-1)
 
 	ShowArrows = false,        -- panah penunjuk penyerang di luar layar
 	BaseSmooth = 0.05,         -- redam gerak musuh yang patah-patah (0 = mati)
@@ -393,7 +394,7 @@ local function isVisible(camPos, aimPos, char)
 	if not CONFIG.WallCheck then return true end
 	local params = RaycastParams.new()
 	params.FilterType = Enum.RaycastFilterType.Exclude
-	local ignore = { LocalPlayer.Character, char }
+	local ignore = { LocalPlayer.Character, char, workspace.CurrentCamera }
 	for _, model in pairs(Runtime.npcs) do
 		table.insert(ignore, model)
 	end
@@ -791,7 +792,7 @@ local function updatePanel(gui, target)
 		else
 			color, title, name = COLOR_SEARCH, "MENCARI TARGET", "Belum ada musuh dekat"
 		end
-		info = "V6.4"
+		info = "V6.5"
 	end
 
 	p.stroke.Color = color
@@ -883,6 +884,7 @@ local function resetAim()
 	Runtime.aimChar = nil
 	Runtime.aimVelocity = Vector3.zero
 	Runtime.lastDesired = nil
+	Runtime.aimDir = nil
 end
 
 -- sudut dan sumbu putar dari arah a ke arah b
@@ -955,7 +957,9 @@ local function aimlockStep(dt)
 		return
 	end
 
-	local current = cam.CFrame.LookVector
+	-- arah bidik disimpan sendiri, jadi tetap sampai ke kepala walau game
+	-- mengembalikan kameranya setiap frame
+	local current = Runtime.aimDir or cam.CFrame.LookVector
 	local now = os.clock()
 
 	-- 1) ikut gerak target: kamera digeser sebanyak target bergeser
@@ -981,6 +985,11 @@ local function aimlockStep(dt)
 		local turn = math.min(left * (1 - math.exp(-dt / smoothTime)), math.rad(turnSpeed) * dt)
 		current = CFrame.fromAxisAngle(axis.Unit, turn):VectorToWorldSpace(current)
 	end
+	-- sudah hampir pas: tempel tepat di kepala
+	if turnBetween(current, wantedDir) < math.rad(CONFIG.SnapDegrees) then
+		current = wantedDir
+	end
+	Runtime.aimDir = current
 
 	cam.CFrame = CFrame.lookAt(camPos, camPos + current, Vector3.yAxis)
 end
@@ -1066,7 +1075,7 @@ local function activate()
 	RunService:BindToRenderStep(Runtime.renderBindName, Enum.RenderPriority.Last.Value, safeAimStep)
 	RunService:BindToRenderStep(Runtime.dotBindName, Enum.RenderPriority.Last.Value + 2, safeDotStep)
 
-	if DRX.Notify then DRX.Notify("🎯 Aimlock V6.4 ON") end
+	if DRX.Notify then DRX.Notify("🎯 Aimlock V6.5 ON") end
 	return true
 end
 
@@ -1120,4 +1129,4 @@ DRX.AimlockGetTarget = function()
 	return findNearestHeadTarget()
 end
 
-print("[DRX][aimlock] features/aimlock.lua V6.4 loaded.")
+print("[DRX][aimlock] features/aimlock.lua V6.5 loaded.")
