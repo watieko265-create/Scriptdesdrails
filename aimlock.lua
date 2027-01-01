@@ -1,5 +1,5 @@
 --========================================================
--- features/aimlock.lua | DRX HUB V6.9
+-- features/aimlock.lua | DRX HUB V7.0
 -- Fitur: Aimlock Senjata — titik merah di target depan + lock kepala halus anti-getar
 --        + Lead Prediction adaptif untuk musuh yang geraknya sulit ditebak
 -- ToggleKey: "AimLock" (sesuai ui.lua)
@@ -38,7 +38,7 @@ local CONFIG = {
 	HeadSmooth = 0.08,         -- redam goyangan kepala akibat animasi lari
 
 	-- Lead Prediction
-	Prediction = true,
+	Prediction = false,        -- true = bidik di depan musuh yang bergerak
 	BaseLead = 0.06,           -- waktu prediksi dasar (detik)
 	PingFactor = 1.0,          -- pengali ping (0 = abaikan ping)
 	BulletSpeed = 0,           -- stud/detik; 0 = peluru instan (hitscan)
@@ -826,7 +826,7 @@ local function updatePanel(gui, target)
 		else
 			color, title, name = COLOR_SEARCH, "MENCARI TARGET", "Belum ada musuh dekat"
 		end
-		info = "V6.9"
+		info = "V7.0"
 	end
 
 	p.stroke.Color = color
@@ -839,10 +839,10 @@ local function updatePanel(gui, target)
 		p.stab.Text = "Penyetabil: MATI"
 		p.stab.TextColor3 = Color3.fromRGB(150, 155, 170)
 	elseif target and Runtime.boost then
-		p.stab.Text = "Penyetabil: CEPAT ⚡ · V6.9"
+		p.stab.Text = "Penyetabil: CEPAT ⚡ · V7.0"
 		p.stab.TextColor3 = Color3.fromRGB(255, 200, 60)
 	else
-		p.stab.Text = "Penyetabil: SIAP · V6.9"
+		p.stab.Text = "Penyetabil: SIAP · V7.0"
 		p.stab.TextColor3 = Color3.fromRGB(90, 230, 130)
 	end
 	p.barBack.Visible = health ~= nil
@@ -1165,7 +1165,7 @@ local function activate()
 	RunService:BindToRenderStep(Runtime.renderBindName, Enum.RenderPriority.Last.Value, safeAimStep)
 	RunService:BindToRenderStep(Runtime.dotBindName, Enum.RenderPriority.Last.Value + 2, safeDotStep)
 
-	if DRX.Notify then DRX.Notify("🎯 Aimlock V6.9 ON") end
+	if DRX.Notify then DRX.Notify("🎯 Aimlock V7.0 ON") end
 	return true
 end
 
@@ -1219,7 +1219,7 @@ DRX.AimlockGetTarget = function()
 	return findNearestHeadTarget()
 end
 
-print("[DRX][aimlock] features/aimlock.lua V6.9 loaded.")
+print("[DRX][aimlock] features/aimlock.lua V7.0 loaded.")
 
 -- ═══════════════════════════════════════════════════════
 -- MODE SURVIVALIST (digabung, tidak perlu file terpisah)
