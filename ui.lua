@@ -1,11 +1,14 @@
 --========================================================
--- ui.lua | DRX HUB V5.0 | KUDA PETIR UI (5 FITUR)
--- Fokus: CamLock, AimLock, SunShield, TrainSpeed, Bring Item
+-- ui.lua | DRX HUB V6.0 | NEON RAIL UI
+-- Fitur: Kamera Ketiga, Aimlock, Sun Shield, Kereta Cepat,
+--        Mode Survivalist, Bring Item
 --========================================================
 
 local Players = game:GetService("Players")
 local UIS = game:GetService("UserInputService")
 local TweenService = game:GetService("TweenService")
+local RunService = game:GetService("RunService")
+local Stats = game:GetService("Stats")
 
 local Player = Players.LocalPlayer
 local PlayerGui = Player:WaitForChild("PlayerGui")
@@ -17,7 +20,8 @@ local CONFIG = {
     Developer = "Ralz",
     Since = "29 December 2026",
     SupportedGame = "Dead Rails (Roblox)",
-    Version = "5.0"
+    Version = "6.0",
+    Lightning = false,   -- true = kilat saat fitur dinyalakan (gaya lama)
 }
 
 local rgb = Color3.fromRGB
@@ -30,70 +34,49 @@ end
 
 local ThemeOrder = {"Electric Blue", "Purple", "Red", "Green"}
 local Themes = {
-    ["Electric Blue"] = Palette(rgb(8,13,25), rgb(12,20,37), rgb(17,28,49), rgb(30,46,74), rgb(35,130,255), rgb(148,165,190), rgb(38,68,105)),
-    Purple = Palette(rgb(15,10,29), rgb(22,15,39), rgb(31,23,52), rgb(51,38,78), rgb(155,95,255), rgb(178,160,200), rgb(85,58,120)),
-    Red = Palette(rgb(25,10,14), rgb(36,14,19), rgb(49,21,28), rgb(75,34,42), rgb(255,65,85), rgb(195,155,163), rgb(110,47,58)),
-    Green = Palette(rgb(8,20,17), rgb(12,29,23), rgb(17,40,31), rgb(30,62,48), rgb(40,210,135), rgb(145,185,165), rgb(40,95,70))
+    ["Electric Blue"] = Palette(rgb(4,14,33), rgb(8,22,46), rgb(9,25,52), rgb(27,45,76), rgb(0,212,255), rgb(160,185,220), rgb(40,70,115)),
+    Purple = Palette(rgb(15,10,29), rgb(22,15,39), rgb(31,23,52), rgb(51,38,78), rgb(175,110,255), rgb(185,168,210), rgb(85,58,120)),
+    Red = Palette(rgb(25,10,14), rgb(36,14,19), rgb(49,21,28), rgb(75,34,42), rgb(255,65,85), rgb(205,165,173), rgb(110,47,58)),
+    Green = Palette(rgb(6,20,17), rgb(10,29,23), rgb(14,40,31), rgb(28,62,48), rgb(40,225,145), rgb(155,195,175), rgb(40,95,70))
 }
 
 -- Daftar item Bring Item (dicocokkan di dupe.lua untuk ID/EN)
 local Items = {
-    {"🪨", "Batu Bara"},
-    {"🩹", "Perban"},
-    {"🧪", "Minyak Ular"},
-    {"🔫", "Pistol Revolver"},
-    {"💥", "Shotgun"},
-    {"🎯", "Rifle"},
-    {"📦", "Revolver Ammo"},
-    {"📦", "Shotgun Shells"},
-    {"📦", "Rifle Ammo"},
-    {"🔥", "Molotov"},
-    {"🧨", "Dynamite"},
-    {"🥇", "Gold Bar"}
+    {"⚫", "Batu Bara"}, {"🩹", "Perban"}, {"🧪", "Minyak Ular"}, {"🔫", "Pistol Revolver"},
+    {"💥", "Shotgun"}, {"🎯", "Rifle"}, {"📦", "Revolver Ammo"}, {"📦", "Shotgun Shells"},
+    {"📦", "Rifle Ammo"}, {"🔥", "Molotov"}, {"🧨", "Dynamite"}, {"🥇", "Gold Bar"}
 }
 
 local Words = {
     ID = {
         Information = "Information", MainMenu = "Main Menu", BringItem = "Bring Item", Setting = "Setting",
-        InfoTitle = "Informasi DRX HUB", InfoDesc = "Informasi developer dan kompatibilitas.",
         Developer = "Developer", Since = "Dibuat Sejak", Game = "Game Tersedia", Version = "Versi",
-        MainTitle = "Main Menu", MainDesc = "Geser tombol untuk menyalakan fitur.",
         CamLock = "Kamera Ketiga", CamLockDesc = "Tampilkan karakter dari belakang.",
-        AimLock = "Aimlock Kepala", AimLockDesc = "Kunci bidikan ke kepala musuh saat pegang senjata.",
+        AimLock = "Aimlock Kepala", AimLockDesc = "Mengunci bidikan ke kepala musuh.",
         SunShield = "Sun Shield Vampir", SunShieldDesc = "Kebal sinar matahari + Minyak Ular & Perban.",
-        TrainSpeed = "Kereta Cepat", TrainSpeedDesc = "Atur kecepatan kereta 200 km/jam.",
+        TrainSpeed = "Kereta Cepat", TrainSpeedDesc = "Target kecepatan kereta 125 km/jam.",
         Survival = "Mode Survivalist", SurvivalDesc = "Info HP, pengingat heal, panah musuh belakang.",
-        BringTitle = "Bring Item", BringDesc = "Pilih item lalu tekan Bring.",
         Search = "Cari nama item...", NotFound = "Item tidak ditemukan.",
-        SettingTitle = "Pengaturan", SettingDesc = "Ubah tampilan secara langsung.",
-        Theme = "Warna Tema", Language = "Bahasa",
-        Loading = "Memuat..."
+        Theme = "Warna Tema", Language = "Bahasa", Loading = "Memuat..."
     },
     EN = {
         Information = "Information", MainMenu = "Main Menu", BringItem = "Bring Item", Setting = "Setting",
-        InfoTitle = "DRX HUB Information", InfoDesc = "Developer and compatibility information.",
         Developer = "Developer", Since = "Created Since", Game = "Supported Game", Version = "Version",
-        MainTitle = "Main Menu", MainDesc = "Slide a switch to turn a feature on.",
         CamLock = "Third Person", CamLockDesc = "Third person camera view.",
-        AimLock = "Head Aimlock", AimLockDesc = "Lock aim to enemy head while holding a weapon.",
+        AimLock = "Head Aimlock", AimLockDesc = "Lock aim to enemy head.",
         SunShield = "Vampire Sun Shield", SunShieldDesc = "Immune to sunlight + Snake Oil & Bandage.",
-        TrainSpeed = "Fast Train", TrainSpeedDesc = "Set train speed to 200 km/h.",
+        TrainSpeed = "Fast Train", TrainSpeedDesc = "Train speed target 125 km/h.",
         Survival = "Survivalist Mode", SurvivalDesc = "HP info, heal reminder, rear enemy arrow.",
-        BringTitle = "Bring Item", BringDesc = "Pick an item and press Bring.",
         Search = "Search item name...", NotFound = "No item found.",
-        SettingTitle = "Settings", SettingDesc = "Change the appearance instantly.",
-        Theme = "Theme Color", Language = "Language",
-        Loading = "Loading..."
+        Theme = "Theme Color", Language = "Language", Loading = "Loading..."
     }
 }
 
-local Language, CurrentTheme, CurrentPage = "ID", "Electric Blue", "Information"
+local Language, CurrentTheme, CurrentPage = "ID", "Electric Blue", "MainMenu"
 local Theme = Themes[CurrentTheme]
 
-local ToggleState = DRX.ToggleState or {
-    CamLock = false, AimLock = false, SunShield = false, TrainSpeed = false, Survival = false
-}
-DRX.ToggleState = ToggleState
+DRX.ToggleState = DRX.ToggleState or {}
+local ToggleState = DRX.ToggleState
 
 local function T(id) return Words[Language][id] or id end
 
@@ -111,81 +94,227 @@ local function Tween(object, time, goal, style, direction)
     return tween
 end
 
-local Bindings = {}
-local function Bind(object, property, key)
-    object[property] = Theme[key]
-    table.insert(Bindings, {object, property, key})
-    return object
+-- ═══ bersihkan versi lama ═══
+if DRX.UICleanup then pcall(DRX.UICleanup) end
+for _, name in ipairs({"DRX_HUB_V4", "DRX_HUB_V5", "DRX_HUB_V6"}) do
+    local old = PlayerGui:FindFirstChild(name)
+    if old then old:Destroy() end
 end
-
-local function Corner(parent, radius)
-    return Make("UICorner", {CornerRadius = UDim.new(0, radius or 12)}, parent)
-end
-
-local function Stroke(parent, key, thickness)
-    local s = Make("UIStroke", {
-        Thickness = thickness or 1, ApplyStrokeMode = Enum.ApplyStrokeMode.Border
-    }, parent)
-    Bind(s, "Color", key or "Border")
-    return s
-end
-
-local function Label(parent, text, size, position, dimensions, font, colorKey)
-    local l = Make("TextLabel", {
-        BackgroundTransparency = 1, Position = position, Size = dimensions,
-        Text = text, TextSize = size, Font = font or Enum.Font.Gotham,
-        TextXAlignment = Enum.TextXAlignment.Left, TextWrapped = true
-    }, parent)
-    Bind(l, "TextColor3", colorKey or "Text")
-    return l
-end
-
-local function Button(parent, props, radius)
-    props.AutoButtonColor = false
-    props.Font = props.Font or Enum.Font.GothamBold
-    props.TextColor3 = props.TextColor3 or Color3.new(1, 1, 1)
-    local b = Make("TextButton", props, parent)
-    Corner(b, radius or 9)
-    local scale = Make("UIScale", {}, b)
-    b.MouseEnter:Connect(function() Tween(scale, 0.15, {Scale = 1.04}) end)
-    b.MouseLeave:Connect(function() Tween(scale, 0.15, {Scale = 1}) end)
-    b.Activated:Connect(function()
-        scale.Scale = 0.9
-        Tween(scale, 0.3, {Scale = 1}, Enum.EasingStyle.Back)
-    end)
-    return b
-end
-
-local OldGui = PlayerGui:FindFirstChild("DRX_HUB_V4") or PlayerGui:FindFirstChild("DRX_HUB_V5")
-if OldGui then OldGui:Destroy() end
 
 local Gui = Make("ScreenGui", {
-    Name = "DRX_HUB_V5", ResetOnSpawn = false, IgnoreGuiInset = true, DisplayOrder = 100,
+    Name = "DRX_HUB_V6", ResetOnSpawn = false, IgnoreGuiInset = true, DisplayOrder = 100,
     ZIndexBehavior = Enum.ZIndexBehavior.Sibling
 }, PlayerGui)
 DRX.Gui = Gui
 
 local Connections = {}
-DRX.Connections = Connections
+DRX.Connections = DRX.Connections or {}
+DRX.UICleanup = function()
+    for _, c in ipairs(Connections) do c:Disconnect() end
+    Connections = {}
+    Gui:Destroy()
+end
+
+-- ═══ skala: ukuran desain 1620 x 757, disesuaikan layar HP ═══
+local S = 0.45
+local function computeScale()
+    local cam = workspace.CurrentCamera
+    local v = cam and cam.ViewportSize or Vector2.new(800, 360)
+    S = math.min(v.X * 0.88 / 1620, v.Y * 0.84 / 757, 0.65)
+end
+local function P(x, y) return UDim2.fromOffset(x * S, y * S) end
+local function FS(n) return math.max(8, math.floor(n * S + 0.5)) end
+
+local function Corner(parent, radius)
+    return Make("UICorner", {CornerRadius = UDim.new(0, radius * S)}, parent)
+end
+local function Round(parent)
+    return Make("UICorner", {CornerRadius = UDim.new(1, 0)}, parent)
+end
+local function Stroke(parent, color, thickness, transparency)
+    return Make("UIStroke", {
+        Color = color, Thickness = math.max(1, thickness * S), Transparency = transparency or 0,
+        ApplyStrokeMode = Enum.ApplyStrokeMode.Border
+    }, parent)
+end
+
+local function Box(parent, x, y, w, h, color, radius, transparency)
+    local f = Make("Frame", {
+        Position = P(x, y), Size = P(w, h), BackgroundColor3 = color,
+        BackgroundTransparency = transparency or 0, BorderSizePixel = 0
+    }, parent)
+    if radius then Corner(f, radius) end
+    return f
+end
+
+local function Label(parent, text, size, x, y, w, h, color, font, align)
+    return Make("TextLabel", {
+        BackgroundTransparency = 1, Position = P(x, y), Size = P(w, h),
+        Text = text, TextSize = FS(size), Font = font or Enum.Font.GothamMedium,
+        TextColor3 = color or Theme.Text, TextXAlignment = align or Enum.TextXAlignment.Left,
+        TextWrapped = true
+    }, parent)
+end
+
+local function Button(parent, x, y, w, h, color, radius, text, size)
+    local b = Make("TextButton", {
+        Position = P(x, y), Size = P(w, h), BackgroundColor3 = color, BorderSizePixel = 0,
+        AutoButtonColor = false, Text = text or "", TextSize = FS(size or 26),
+        Font = Enum.Font.GothamBold, TextColor3 = Theme.Text
+    }, parent)
+    Corner(b, radius)
+    return b
+end
+
+-- ═══ ikon digambar dari garis & lingkaran (tanpa upload gambar) ═══
+local function Line(parent, x1, y1, x2, y2, thick, color)
+    local dx, dy = x2 - x1, y2 - y1
+    local f = Make("Frame", {
+        AnchorPoint = Vector2.new(0.5, 0.5), Position = P((x1 + x2) / 2, (y1 + y2) / 2),
+        Size = P(math.sqrt(dx * dx + dy * dy) + thick, thick),
+        Rotation = math.deg(math.atan2(dy, dx)), BackgroundColor3 = color, BorderSizePixel = 0
+    }, parent)
+    Round(f)
+    return f
+end
+
+local function Path(parent, points, thick, color, closed)
+    for i = 1, #points - 1 do
+        Line(parent, points[i][1], points[i][2], points[i + 1][1], points[i + 1][2], thick, color)
+    end
+    if closed then
+        Line(parent, points[#points][1], points[#points][2], points[1][1], points[1][2], thick, color)
+    end
+end
+
+local function Ring(parent, cx, cy, r, thick, color)
+    local f = Make("Frame", {
+        AnchorPoint = Vector2.new(0.5, 0.5), Position = P(cx, cy), Size = P(r * 2, r * 2),
+        BackgroundTransparency = 1, BorderSizePixel = 0
+    }, parent)
+    Round(f)
+    Stroke(f, color, thick)
+    return f
+end
+
+local function Dot(parent, cx, cy, r, color)
+    local f = Make("Frame", {
+        AnchorPoint = Vector2.new(0.5, 0.5), Position = P(cx, cy), Size = P(r * 2, r * 2),
+        BackgroundColor3 = color, BorderSizePixel = 0
+    }, parent)
+    Round(f)
+    return f
+end
+
+local function shield(parent, cx, cy, color)
+    Path(parent, {{cx - 30, cy - 24}, {cx, cy - 36}, {cx + 30, cy - 24}, {cx + 27, cy + 10},
+        {cx, cy + 34}, {cx - 27, cy + 10}}, 6, color, true)
+end
+
+local Icons = {}
+function Icons.CamLock(p, x, y)
+    local c = rgb(90, 200, 255)
+    Path(p, {{x - 32, y - 16}, {x - 14, y - 16}, {x - 8, y - 27}, {x + 8, y - 27}, {x + 14, y - 16},
+        {x + 32, y - 16}, {x + 32, y + 27}, {x - 32, y + 27}}, 6, c, true)
+    Ring(p, x, y + 5, 12, 6, c)
+end
+function Icons.AimLock(p, x, y)
+    local c = rgb(255, 80, 105)
+    Ring(p, x, y, 26, 6, c)
+    Dot(p, x, y, 7, c)
+    Line(p, x, y - 37, x, y - 18, 6, c)
+    Line(p, x, y + 18, x, y + 37, 6, c)
+    Line(p, x - 37, y, x - 18, y, 6, c)
+    Line(p, x + 18, y, x + 37, y, 6, c)
+end
+function Icons.SunShield(p, x, y)
+    local c = rgb(255, 196, 40)
+    shield(p, x, y, c)
+    Dot(p, x, y - 2, 9, c)
+    for i = 0, 7 do
+        local a = i * math.pi / 4
+        Line(p, x + math.cos(a) * 14, y - 2 + math.sin(a) * 14,
+            x + math.cos(a) * 19, y - 2 + math.sin(a) * 19, 4, c)
+    end
+end
+function Icons.TrainSpeed(p, x, y)
+    local c = rgb(30, 235, 120)
+    local points = {}
+    for i = 0, 10 do
+        local a = math.pi * (0.9 + 1.2 * i / 10)
+        table.insert(points, {x + math.cos(a) * 34, y + 10 + math.sin(a) * 34})
+    end
+    Path(p, points, 7, c)
+    Line(p, x, y + 10, x + 18, y - 10, 7, c)
+    Dot(p, x, y + 10, 8, c)
+end
+function Icons.Survival(p, x, y)
+    local c = rgb(175, 125, 255)
+    shield(p, x, y, c)
+    local star = {}
+    for i = 0, 9 do
+        local a = -math.pi / 2 + i * math.pi / 5
+        local r = (i % 2 == 0) and 17 or 7
+        table.insert(star, {x + math.cos(a) * r, y - 1 + math.sin(a) * r})
+    end
+    Path(p, star, 5, c, true)
+    Dot(p, x, y - 1, 6, c)
+end
+function Icons.Information(p, x, y, c)
+    Dot(p, x, y, 22, c)
+    Dot(p, x, y - 10, 4, Theme.Background)
+    Line(p, x, y - 1, x, y + 12, 7, Theme.Background)
+end
+function Icons.MainMenu(p, x, y, c)
+    for _, o in ipairs({{-20, -20}, {4, -20}, {-20, 4}, {4, 4}}) do
+        Box(p, x + o[1], y + o[2], 18, 18, c, 4)
+    end
+end
+function Icons.BringItem(p, x, y, c)
+    Path(p, {{x, y - 24}, {x + 22, y - 12}, {x + 22, y + 13}, {x, y + 25}, {x - 22, y + 13},
+        {x - 22, y - 12}}, 5, c, true)
+    Path(p, {{x - 22, y - 12}, {x, y}, {x + 22, y - 12}}, 5, c)
+    Line(p, x, y, x, y + 25, 5, c)
+end
+function Icons.Setting(p, x, y, c)
+    Ring(p, x, y, 14, 9, c)
+    for i = 0, 7 do
+        local a = i * math.pi / 4
+        Line(p, x + math.cos(a) * 18, y + math.sin(a) * 18,
+            x + math.cos(a) * 23, y + math.sin(a) * 23, 9, c)
+    end
+end
+
+-- logo segi enam "DRX" + petir
+local function Logo(parent, cx, cy, r)
+    local points = {}
+    for i = 0, 5 do
+        local a = -math.pi / 2 + i * math.pi / 3
+        table.insert(points, {cx + math.cos(a) * r, cy + math.sin(a) * r})
+    end
+    Path(parent, points, r * 0.11, Theme.Accent, true)
+    Label(parent, "DRX", r * 0.6, cx - r, cy - r * 0.42, r * 2, r * 0.6,
+        Theme.Text, Enum.Font.GothamBlack, Enum.TextXAlignment.Center)
+    Path(parent, {{cx + r * 0.12, cy + r * 0.18}, {cx - r * 0.14, cy + r * 0.48},
+        {cx + r * 0.08, cy + r * 0.48}, {cx - r * 0.1, cy + r * 0.78}}, r * 0.1, Theme.Accent)
+end
 
 local ToastId = 0
 local function Notify(message)
+    if not Gui.Parent then return end
     local old = Gui:FindFirstChild("Toast")
     if old then old:Destroy() end
     ToastId = ToastId + 1
     local id = ToastId
-
     local toast = Make("TextLabel", {
-        Name = "Toast", AnchorPoint = Vector2.new(0.5, 0), Size = UDim2.new(0.7, 0, 0, 44),
+        Name = "Toast", AnchorPoint = Vector2.new(0.5, 0), Size = UDim2.new(0.6, 0, 0, 38),
         Position = UDim2.new(0.5, 0, 1, 10), Text = "⚡ " .. message, TextSize = 12,
-        Font = Enum.Font.GothamSemibold, TextWrapped = true, ZIndex = 100
+        Font = Enum.Font.GothamSemibold, TextWrapped = true, ZIndex = 100,
+        BackgroundColor3 = Theme.Panel, TextColor3 = Theme.Text
     }, Gui)
-    Bind(toast, "BackgroundColor3", "Panel2")
-    Bind(toast, "TextColor3", "Text")
-    Corner(toast)
-    Stroke(toast, "Accent")
-    Tween(toast, 0.4, {Position = UDim2.new(0.5, 0, 1, -64)}, Enum.EasingStyle.Back)
-
+    Make("UICorner", {CornerRadius = UDim.new(0, 10)}, toast)
+    Make("UIStroke", {Color = Theme.Accent, ApplyStrokeMode = Enum.ApplyStrokeMode.Border}, toast)
+    Tween(toast, 0.4, {Position = UDim2.new(0.5, 0, 1, -56)}, Enum.EasingStyle.Back)
     task.delay(2.2, function()
         if id == ToastId and toast.Parent then
             Tween(toast, 0.3, {Position = UDim2.new(0.5, 0, 1, 10)})
@@ -196,225 +325,119 @@ local function Notify(message)
 end
 DRX.Notify = Notify
 
-local Main = Make("Frame", {
-    AnchorPoint = Vector2.new(0.5, 0.5), Position = UDim2.fromScale(0.5, 0.5),
-    Size = UDim2.fromScale(0.94, 0.84), BorderSizePixel = 0, ClipsDescendants = true,
-    Visible = false
-}, Gui)
-Bind(Main, "BackgroundColor3", "Background")
-Corner(Main, 18)
-local MainScale = Make("UIScale", {Scale = 0.7}, Main)
-Make("UISizeConstraint", {MaxSize = Vector2.new(780, 500)}, Main)
-
-local MainStroke = Stroke(Main, "Accent", 2)
-local Spin = Make("UIGradient", {
-    Transparency = NumberSequence.new({
-        NumberSequenceKeypoint.new(0, 0),
-        NumberSequenceKeypoint.new(0.5, 0.85),
-        NumberSequenceKeypoint.new(1, 0)
-    })
-}, MainStroke)
-TweenService:Create(Spin, TweenInfo.new(3, Enum.EasingStyle.Linear,
-    Enum.EasingDirection.InOut, -1), {Rotation = 360}):Play()
-
-local Header = Make("Frame", {Size = UDim2.new(1, 0, 0, 58), BorderSizePixel = 0}, Main)
-Bind(Header, "BackgroundColor3", "Sidebar")
-
-local Horse = Label(Header, "🐎", 28, UDim2.new(0, 12, 0, 0), UDim2.new(0, 36, 1, 0))
-local Bolt = Label(Header, "⚡", 20, UDim2.new(0, 47, 0, 0), UDim2.new(0, 22, 1, 0))
-local HeaderTitle = Label(Header, "DRX HUB", 19, UDim2.new(0, 74, 0, 0),
-    UDim2.new(1, -175, 1, 0), Enum.Font.GothamBlack)
-
-TweenService:Create(Horse, TweenInfo.new(0.35, Enum.EasingStyle.Sine,
-    Enum.EasingDirection.InOut, -1, true), {Position = UDim2.new(0, 12, 0, -5), Rotation = -8}):Play()
-
-local Minimize = Button(Header, {
-    Size = UDim2.fromOffset(38, 34), Position = UDim2.new(1, -91, 0.5, -17),
-    Text = "−", TextSize = 22
-})
-Bind(Minimize, "BackgroundColor3", "Panel2")
-local Close = Button(Header, {
-    Size = UDim2.fromOffset(38, 34), Position = UDim2.new(1, -45, 0.5, -17),
-    Text = "×", TextSize = 21, BackgroundColor3 = rgb(170, 42, 55)
-})
-
-local Body = Make("Frame", {
-    Position = UDim2.new(0, 0, 0, 58), Size = UDim2.new(1, 0, 1, -58), BackgroundTransparency = 1
-}, Main)
-
-local Sidebar = Make("ScrollingFrame", {
-    Size = UDim2.new(0, 150, 1, 0), BorderSizePixel = 0, ScrollBarThickness = 0,
-    CanvasSize = UDim2.new(0, 0, 0, 0), AutomaticCanvasSize = Enum.AutomaticSize.Y
-}, Body)
-Bind(Sidebar, "BackgroundColor3", "Sidebar")
-Make("UIListLayout", {Padding = UDim.new(0, 8), HorizontalAlignment = Enum.HorizontalAlignment.Center}, Sidebar)
-Make("UIPadding", {PaddingTop = UDim.new(0, 12), PaddingBottom = UDim.new(0, 12)}, Sidebar)
-
-local Content = Make("Frame", {
-    Position = UDim2.new(0, 150, 0, 0), Size = UDim2.new(1, -150, 1, 0),
-    BackgroundTransparency = 1, ClipsDescendants = true
-}, Body)
-
-local PageScroll = Make("ScrollingFrame", {
-    Position = UDim2.new(0, 12, 0, 10), Size = UDim2.new(1, -24, 1, -20),
-    BackgroundTransparency = 1, BorderSizePixel = 0, ScrollBarThickness = 4,
-    CanvasSize = UDim2.new(0, 0, 0, 0), AutomaticCanvasSize = Enum.AutomaticSize.Y
-}, Content)
-Bind(PageScroll, "ScrollBarImageColor3", "Accent")
-Make("UIListLayout", {Padding = UDim.new(0, 10), SortOrder = Enum.SortOrder.LayoutOrder}, PageScroll)
-Make("UIPadding", {
-    PaddingLeft = UDim.new(0, 2), PaddingRight = UDim.new(0, 7),
-    PaddingTop = UDim.new(0, 2), PaddingBottom = UDim.new(0, 12)
-}, PageScroll)
+local Main, Mini, Page, FpsLabel, PingLabel
+local Switches = {}
+local Build, RenderPage
 
 local function Lightning()
-    if not Main.Visible then return end
-    local flash = Make("Frame", {
-        Size = UDim2.fromScale(1, 1), BackgroundColor3 = Color3.new(1, 1, 1),
-        BackgroundTransparency = 0.82, BorderSizePixel = 0, ZIndex = 30
-    }, Main)
+    if not CONFIG.Lightning or not Main or not Main.Visible then return end
+    local flash = Box(Main, 0, 0, 1620, 757, Color3.new(1, 1, 1), 44, 0.82)
+    flash.ZIndex = 30
     Tween(flash, 0.35, {BackgroundTransparency = 1})
-    local x = math.random(30, 70) / 100
-    local y = 0
-    for i = 1, 7 do
-        local part = Make("Frame", {
-            AnchorPoint = Vector2.new(0.5, 0), Position = UDim2.new(x, 0, 0, y),
-            Size = UDim2.fromOffset(3, 34), Rotation = (i % 2 == 0) and 28 or -28,
-            BorderSizePixel = 0, ZIndex = 31, BackgroundColor3 = Theme.Accent
-        }, Main)
-        Tween(part, 0.45, {BackgroundTransparency = 1}, Enum.EasingStyle.Quad, Enum.EasingDirection.In)
-        task.delay(0.5, function() part:Destroy() end)
-        y = y + 29
-    end
     task.delay(0.5, function() flash:Destroy() end)
-    Bolt.TextSize = 32
-    Tween(Bolt, 0.4, {TextSize = 20}, Enum.EasingStyle.Back)
 end
 
-local function Card(height, order)
-    local c = Make("Frame", {
-        Size = UDim2.new(1, 0, 0, height), BorderSizePixel = 0, LayoutOrder = order or 0
-    }, PageScroll)
-    Bind(c, "BackgroundColor3", "Panel")
-    Corner(c)
-    Stroke(c)
-    return c
+local function runToggle(key, state)
+    if DRX.HandleToggle then
+        return DRX.HandleToggle(key, state) ~= false
+    elseif DRX.ToggleHandlers and DRX.ToggleHandlers[key] then
+        local ok, res = pcall(DRX.ToggleHandlers[key], state)
+        return ok and res ~= false
+    end
+    return false
 end
 
-local function Heading(title, description)
-    local f = Make("Frame", {Size = UDim2.new(1, 0, 0, 56), BackgroundTransparency = 1, LayoutOrder = -1}, PageScroll)
-    Label(f, title, 20, UDim2.new(0, 0, 0, 0), UDim2.new(1, 0, 0, 30), Enum.Font.GothamBlack)
-    Label(f, description, 11, UDim2.new(0, 0, 0, 30), UDim2.new(1, 0, 0, 24), nil, "Muted")
-end
+local function ToggleCard(key, index)
+    local card = Box(Page, 0, (index - 1) * 119, 1218, 104, Theme.Panel, 26)
+    local edge = Stroke(card, Theme.Border, 3)
+    Icons[key](card, 76, 52)
+    Label(card, T(key), 31, 162, 17, 840, 40, Theme.Text, Enum.Font.GothamBold)
+    Label(card, T(key .. "Desc"), 23, 162, 58, 850, 32, Theme.Muted)
 
-local function ToggleCard(key, order)
-    local c = Card(78, order)
-    local glow = Stroke(Make("Frame", {Size = UDim2.fromScale(1, 1), BackgroundTransparency = 1}, c), "Accent", 2)
-    Corner(glow.Parent)
+    local track = Button(card, 1032, 21, 158, 62, Theme.Panel2, 31)
+    local trackEdge = Stroke(track, Theme.Border, 3)
+    local word = Label(track, "OFF", 27, 0, 0, 158, 62, Theme.Muted,
+        Enum.Font.GothamBold, Enum.TextXAlignment.Center)
+    local knob = Dot(track, 33, 31, 22, Color3.new(1, 1, 1))
 
-    Label(c, T(key), 13, UDim2.new(0, 14, 0, 9), UDim2.new(1, -90, 0, 24), Enum.Font.GothamBold)
-    Label(c, T(key .. "Desc"), 10, UDim2.new(0, 14, 0, 34), UDim2.new(1, -90, 0, 36), nil, "Muted")
-
-    local track = Make("TextButton", {
-        AnchorPoint = Vector2.new(1, 0.5), Position = UDim2.new(1, -12, 0.5, 0),
-        Size = UDim2.fromOffset(58, 30), Text = "", AutoButtonColor = false
-    }, c)
-    Corner(track, 15)
-    local knob = Make("Frame", {Size = UDim2.fromOffset(24, 24), BorderSizePixel = 0}, track)
-    Corner(knob, 12)
-    local state = Make("TextLabel", {
-        Size = UDim2.fromScale(1, 1), BackgroundTransparency = 1, TextSize = 9,
-        Font = Enum.Font.GothamBlack, ZIndex = 2
-    }, knob)
-
+    local shown
     local function draw(time)
-        local on = ToggleState[key]
-        Tween(knob, time, {
-            Position = UDim2.fromOffset(on and 31 or 3, 3),
-            BackgroundColor3 = on and Color3.new(1, 1, 1) or rgb(130, 138, 150)
-        }, Enum.EasingStyle.Back)
-        Tween(track, time, {BackgroundColor3 = on and Theme.Accent or Theme.Panel2})
-        Tween(glow, time, {Transparency = on and 0 or 1})
-        state.Text = on and "ON" or "OFF"
-        state.TextColor3 = on and Theme.Accent or Color3.new(1, 1, 1)
+        shown = ToggleState[key] == true
+        Tween(knob, time, {Position = P(shown and 125 or 33, 31)}, Enum.EasingStyle.Back)
+        Tween(track, time, {BackgroundColor3 = shown and Theme.Accent or Theme.Panel2})
+        trackEdge.Color = shown and Theme.Accent or Theme.Border
+        edge.Color = shown and Theme.Accent:Lerp(Theme.Border, 0.5) or Theme.Border
+        word.Text = shown and "ON" or "OFF"
+        word.TextColor3 = shown and Color3.new(1, 1, 1) or Theme.Muted
+        word.Position = P(shown and -28 or 24, 0)
     end
     draw(0)
 
     track.Activated:Connect(function()
         local newState = not ToggleState[key]
         ToggleState[key] = newState
-        draw(0.28)
+        draw(0.25)
         if newState then Lightning() end
-
-        local ok = true
-        if DRX.HandleToggle then
-            local res = DRX.HandleToggle(key, newState)
-            ok = (res ~= false)
-        elseif DRX.ToggleHandlers and DRX.ToggleHandlers[key] then
-            local okExec, res = pcall(DRX.ToggleHandlers[key], newState)
-            ok = okExec and (res ~= false)
-        else
-            ok = false
-        end
-
+        local ok = runToggle(key, newState)
         if newState and not ok then
             ToggleState[key] = false
             draw(0.2)
         end
         Notify(T(key) .. (ToggleState[key] and " ON" or " OFF"))
     end)
+
+    -- ikut berubah kalau status diubah dari script lain
+    table.insert(Switches, function()
+        if (ToggleState[key] == true) ~= shown then draw(0.2) end
+    end)
 end
 
-local NavButtons = {}
-local RenderPage, RefreshNavigation, ApplyTheme
+local function Card(y, h)
+    local c = Box(Page, 0, y, 1218, h, Theme.Panel, 26)
+    Stroke(c, Theme.Border, 3)
+    return c
+end
+
 local Pages = {}
 
 function Pages.Information()
-    Heading(T("InfoTitle"), T("InfoDesc"))
     local rows = {
         {"👤", "Developer", CONFIG.Developer}, {"📅", "Since", CONFIG.Since},
         {"🚂", "Game", CONFIG.SupportedGame}, {"⚡", "Version", CONFIG.Version}
     }
     for i, row in ipairs(rows) do
-        local c = Card(62, i)
-        Label(c, row[1], 22, UDim2.new(0, 12, 0, 0), UDim2.new(0, 32, 1, 0))
-        Label(c, T(row[2]), 10, UDim2.new(0, 52, 0, 9), UDim2.new(1, -60, 0, 18), nil, "Muted")
-        Label(c, row[3], 14, UDim2.new(0, 52, 0, 28), UDim2.new(1, -60, 0, 26), Enum.Font.GothamBold)
+        local c = Card((i - 1) * 140, 124)
+        Label(c, row[1], 46, 30, 0, 90, 124)
+        Label(c, T(row[2]), 24, 140, 18, 1000, 34, Theme.Muted)
+        Label(c, row[3], 32, 140, 58, 1000, 46, Theme.Text, Enum.Font.GothamBold)
     end
+    return 4 * 140
 end
 
 function Pages.MainMenu()
-    Heading(T("MainTitle"), T("MainDesc"))
-    ToggleCard("CamLock", 1)
-    ToggleCard("AimLock", 2)
-    ToggleCard("SunShield", 3)
-    ToggleCard("TrainSpeed", 4)
-    ToggleCard("Survival", 5)
+    for i, key in ipairs({"CamLock", "AimLock", "SunShield", "TrainSpeed", "Survival"}) do
+        ToggleCard(key, i)
+    end
+    return 5 * 119 - 15
 end
 
 function Pages.BringItem()
-    Heading(T("BringTitle"), T("BringDesc"))
-
     local search = Make("TextBox", {
-        Size = UDim2.new(1, 0, 0, 38), PlaceholderText = "🔍 " .. T("Search"), Text = "",
-        TextSize = 12, Font = Enum.Font.Gotham, ClearTextOnFocus = false, LayoutOrder = 0
-    }, PageScroll)
-    Bind(search, "BackgroundColor3", "Panel2")
-    Bind(search, "TextColor3", "Text")
-    Bind(search, "PlaceholderColor3", "Muted")
-    Corner(search, 10)
-    Stroke(search)
+        Position = P(0, 0), Size = P(1218, 84), PlaceholderText = "🔍 " .. T("Search"), Text = "",
+        TextSize = FS(28), Font = Enum.Font.Gotham, ClearTextOnFocus = false,
+        BackgroundColor3 = Theme.Panel2, TextColor3 = Theme.Text, PlaceholderColor3 = Theme.Muted,
+        BorderSizePixel = 0
+    }, Page)
+    Corner(search, 22)
+    Stroke(search, Theme.Border, 3)
 
     local rows = {}
     for i, item in ipairs(Items) do
-        local c = Card(52, i)
-        Label(c, item[1], 20, UDim2.new(0, 12, 0, 0), UDim2.new(0, 30, 1, 0))
-        Label(c, item[2], 12, UDim2.new(0, 46, 0, 0), UDim2.new(1, -130, 1, 0), Enum.Font.GothamBold)
-        local bring = Button(c, {
-            AnchorPoint = Vector2.new(1, 0.5), Position = UDim2.new(1, -10, 0.5, 0),
-            Size = UDim2.fromOffset(70, 32), Text = "BRING", TextSize = 11
-        })
-        Bind(bring, "BackgroundColor3", "Accent")
+        local c = Card(100 + (i - 1) * 119, 104)
+        Label(c, item[1], 40, 35, 0, 90, 104)
+        Label(c, item[2], 31, 162, 0, 780, 104, Theme.Text, Enum.Font.GothamBold)
+        local bring = Button(c, 1012, 21, 178, 62, Theme.Accent, 31, "BRING", 27)
+        bring.TextColor3 = rgb(3, 15, 35)
         bring.Activated:Connect(function()
             Lightning()
             if DRX.SpawnItemSmart then
@@ -424,131 +447,171 @@ function Pages.BringItem()
                 Notify("Modul dupe belum siap")
             end
         end)
-        rows[c] = string.lower(item[2])
+        table.insert(rows, {card = c, name = string.lower(item[2])})
     end
 
-    local empty = Label(PageScroll, T("NotFound"), 12, UDim2.new(), UDim2.new(1, 0, 0, 34), nil, "Muted")
-    empty.LayoutOrder = 100
+    local empty = Label(Page, T("NotFound"), 28, 0, 110, 1218, 60, Theme.Muted)
     empty.Visible = false
+    local total = 100 + #Items * 119
 
     search:GetPropertyChangedSignal("Text"):Connect(function()
-        local query, found = string.lower(search.Text), false
-        for c, name in pairs(rows) do
-            c.Visible = string.find(name, query, 1, true) ~= nil
-            found = found or c.Visible
+        local query, n = string.lower(search.Text), 0
+        for _, row in ipairs(rows) do
+            local match = string.find(row.name, query, 1, true) ~= nil
+            row.card.Visible = match
+            if match then
+                row.card.Position = P(0, 100 + n * 119)
+                n = n + 1
+            end
         end
-        empty.Visible = not found
+        empty.Visible = n == 0
+        Page.CanvasSize = P(0, 100 + n * 119)
+        Page.CanvasPosition = Vector2.new(0, 0)
     end)
+    return total
 end
 
 function Pages.Setting()
-    Heading(T("SettingTitle"), T("SettingDesc"))
-
-    local function choices(order, title, list, selected, textOf, onPick)
-        local c = Card(44 + #list * 40, order)
-        Label(c, T(title), 13, UDim2.new(0, 14, 0, 8), UDim2.new(1, -28, 0, 24), Enum.Font.GothamBold)
+    local y = 0
+    local function choices(title, list, selected, textOf, onPick)
+        local c = Card(y, 100 + #list * 86)
+        Label(c, T(title), 31, 30, 20, 900, 50, Theme.Text, Enum.Font.GothamBold)
         for i, value in ipairs(list) do
-            local b = Button(c, {
-                Position = UDim2.new(0, 12, 0, 38 + (i - 1) * 40), Size = UDim2.new(1, -24, 0, 34),
-                Text = textOf(value) .. (value == selected and "  ✓" or ""), TextSize = 11
-            })
-            Bind(b, "BackgroundColor3", value == selected and "Accent" or "Panel2")
+            local active = value == selected
+            local b = Button(c, 24, 86 + (i - 1) * 86, 1170, 72, active and Theme.Accent or Theme.Panel2,
+                20, textOf(value) .. (active and "  ✓" or ""), 27)
+            if active then b.TextColor3 = rgb(3, 15, 35) end
             b.Activated:Connect(function() onPick(value) end)
         end
+        y = y + 100 + #list * 86 + 18
     end
-
-    choices(1, "Theme", ThemeOrder, CurrentTheme, function(v) return v end, function(name)
-        CurrentTheme = name
-        Theme = Themes[name]
-        ApplyTheme()
-        Lightning()
+    choices("Theme", ThemeOrder, CurrentTheme, function(v) return v end, function(name)
+        CurrentTheme, Theme = name, Themes[name]
+        task.defer(Build)
     end)
-
-    choices(2, "Language", {"ID", "EN"}, Language,
+    choices("Language", {"ID", "EN"}, Language,
         function(v) return v == "ID" and "Indonesia" or "English" end,
         function(code)
             Language = code
-            RefreshNavigation()
-            RenderPage()
+            task.defer(Build)
         end)
+    return y
 end
 
 function RenderPage()
-    for _, child in ipairs(PageScroll:GetChildren()) do
-        if not child:IsA("UIListLayout") and not child:IsA("UIPadding") then child:Destroy() end
-    end
-    Pages[CurrentPage]()
-    PageScroll.CanvasPosition = Vector2.new(0, 0)
-    PageScroll.Position = UDim2.new(0, 60, 0, 10)
-    Tween(PageScroll, 0.35, {Position = UDim2.new(0, 12, 0, 10)})
+    Page:ClearAllChildren()
+    Switches = {}
+    Page.CanvasSize = P(0, Pages[CurrentPage]())
+    Page.CanvasPosition = Vector2.new(0, 0)
 end
 
-function RefreshNavigation()
-    for key, b in pairs(NavButtons) do
-        b.Text = T(key)
-        local active = key == CurrentPage
-        Tween(b, 0.25, {
-            BackgroundColor3 = active and Theme.Accent or Theme.Panel,
-            TextColor3 = active and Color3.new(1, 1, 1) or Theme.Muted
-        })
-    end
-end
-
-function ApplyTheme()
-    for i = #Bindings, 1, -1 do
-        local object, property, key = Bindings[i][1], Bindings[i][2], Bindings[i][3]
-        if object.Parent then
-            object[property] = Theme[key]
-        else
-            table.remove(Bindings, i)
-        end
-    end
-    RefreshNavigation()
-    RenderPage()
-end
-
-for i, key in ipairs({"Information", "MainMenu", "BringItem", "Setting"}) do
-    local b = Button(Sidebar, {
-        Size = UDim2.new(1, -16, 0, 42), Text = T(key), TextSize = 11,
-        BackgroundColor3 = Theme.Panel, LayoutOrder = i
-    })
-    NavButtons[key] = b
-    b.Activated:Connect(function()
-        CurrentPage = key
-        RefreshNavigation()
-        RenderPage()
-    end)
-end
-
-local Logo = Make("TextButton", {
-    Size = UDim2.fromOffset(136, 48), Position = UDim2.new(0.72, 0, 0.45, 0),
-    Text = "🐎⚡ DRX HUB", TextSize = 15, Font = Enum.Font.GothamBlack,
-    AutoButtonColor = false, Visible = false, ZIndex = 50
-}, Gui)
-Bind(Logo, "BackgroundColor3", "Panel")
-Bind(Logo, "TextColor3", "Text")
-Corner(Logo, 14)
-local LogoStroke = Stroke(Logo, "Accent", 2)
-TweenService:Create(LogoStroke, TweenInfo.new(0.8, Enum.EasingStyle.Sine,
-    Enum.EasingDirection.InOut, -1, true), {Transparency = 0.7, Thickness = 4}):Play()
+local miniPosition = UDim2.new(0.9, 0, 0.5, 0)
+local dragInput, dragStart, startPos, moved
 
 local function OpenMain()
-    Logo.Visible = false
+    Mini.Visible = false
     Main.Visible = true
-    MainScale.Scale = 0.6
-    Tween(MainScale, 0.45, {Scale = 1}, Enum.EasingStyle.Back)
-    task.delay(0.2, Lightning)
+    local scale = Main:FindFirstChildOfClass("UIScale")
+    scale.Scale = 0.85
+    Tween(scale, 0.35, {Scale = 1}, Enum.EasingStyle.Back)
 end
 DRX.OpenMain = OpenMain
 
-local dragInput, dragStart, startPos, moved
-Logo.InputBegan:Connect(function(input)
-    if input.UserInputType == Enum.UserInputType.MouseButton1
-    or input.UserInputType == Enum.UserInputType.Touch then
-        dragInput, dragStart, moved = input, input.Position, false
-        startPos = Logo.AbsolutePosition - Gui.AbsolutePosition
+function Build()
+    local wasOpen = not Main or Main.Visible
+    if Main then Main:Destroy() end
+    if Mini then Mini:Destroy() end
+    computeScale()
+
+    Main = Make("Frame", {
+        AnchorPoint = Vector2.new(0.5, 0.5), Position = UDim2.fromScale(0.5, 0.5),
+        Size = P(1620, 757), BackgroundColor3 = Theme.Background,
+        BackgroundTransparency = 0.04, BorderSizePixel = 0, Visible = wasOpen, Active = true
+    }, Gui)
+    Corner(Main, 44)
+    Stroke(Main, Theme.Accent, 4)
+    Make("UIScale", {}, Main)
+
+    -- header
+    Logo(Main, 100, 66, 52)
+    Box(Main, 196, 30, 3, 70, Theme.Border)
+    Label(Main, "DRX HUB", 52, 238, 32, 260, 68, Theme.Text, Enum.Font.GothamBlack)
+    local pill = Box(Main, 497, 41, 90, 46, Theme.Panel, 16)
+    Stroke(pill, Theme.Accent, 2)
+    Label(pill, "V" .. CONFIG.Version, 26, 0, 0, 90, 46, Theme.Accent,
+        Enum.Font.GothamBold, Enum.TextXAlignment.Center)
+    Path(Main, {{952, 72}, {965, 56}, {974, 66}, {987, 50}}, 4, Theme.Text)
+    FpsLabel = Label(Main, "FPS: --", 28, 1008, 36, 125, 52, Theme.Text, Enum.Font.GothamBold)
+    Box(Main, 1135, 40, 3, 44, Theme.Border)
+    Path(Main, {{1160, 58}, {1175, 49}, {1190, 58}}, 5, Theme.Text)
+    Path(Main, {{1167, 66}, {1175, 61}, {1183, 66}}, 5, Theme.Text)
+    Dot(Main, 1175, 74, 4, Theme.Text)
+    PingLabel = Label(Main, "Ping: --", 28, 1206, 36, 195, 52, Theme.Text, Enum.Font.GothamBold)
+
+    local minimize = Button(Main, 1410, 26, 72, 67, Theme.Panel2, 18)
+    Line(minimize, 23, 33, 49, 33, 7, Theme.Text)
+    local close = Button(Main, 1509, 26, 69, 67, rgb(200, 25, 60), 18)
+    Line(close, 23, 22, 46, 45, 7, Color3.new(1, 1, 1))
+    Line(close, 46, 22, 23, 45, 7, Color3.new(1, 1, 1))
+
+    Box(Main, 20, 122, 1580, 2, Theme.Border)
+    Box(Main, 320, 124, 2, 620, Theme.Border)
+    for i = 0, 2 do Line(Main, 40 + i * 42, 724, 60 + i * 42, 696, 12, Theme.Border) end
+    Line(Main, 180, 696, 285, 696, 3, Theme.Border)
+
+    -- sidebar
+    for i, key in ipairs({"Information", "MainMenu", "BringItem", "Setting"}) do
+        local active = key == CurrentPage
+        local b = Button(Main, 18, 148 + (i - 1) * 101, 290, 90,
+            active and Theme.Panel2 or Theme.Sidebar, 22)
+        if active then
+            Stroke(b, Theme.Accent, 4)
+            Box(b, 0, 14, 10, 62, Theme.Accent, 5)
+        end
+        Icons[key](b, 54, 45, active and Theme.Accent or Theme.Muted)
+        Label(b, T(key), 29, 104, 0, 184, 90, active and Theme.Text or Theme.Muted, Enum.Font.GothamBold)
+        b.Activated:Connect(function()
+            CurrentPage = key
+            task.defer(Build)
+        end)
     end
-end)
+
+    Page = Make("ScrollingFrame", {
+        Position = P(340, 136), Size = P(1260, 604), BackgroundTransparency = 1,
+        BorderSizePixel = 0, ScrollBarThickness = math.max(3, 12 * S),
+        ScrollBarImageColor3 = Theme.Accent, CanvasSize = P(0, 0),
+        ScrollingDirection = Enum.ScrollingDirection.Y
+    }, Main)
+    -- beri ruang 4 px supaya garis tepi kartu tidak terpotong
+    Make("UIPadding", {PaddingTop = UDim.new(0, 4 * S), PaddingLeft = UDim.new(0, 4 * S)}, Page)
+    RenderPage()
+
+    -- tombol kecil saat menu ditutup
+    Mini = Make("TextButton", {
+        AnchorPoint = Vector2.new(0.5, 0.5), Position = miniPosition, Size = P(124, 124),
+        BackgroundColor3 = Theme.Background, BackgroundTransparency = 0.2, Text = "",
+        AutoButtonColor = false, Visible = not wasOpen, ZIndex = 50
+    }, Gui)
+    Corner(Mini, 34)
+    Logo(Mini, 62, 62, 56)
+
+    Mini.InputBegan:Connect(function(input)
+        if input.UserInputType == Enum.UserInputType.MouseButton1
+        or input.UserInputType == Enum.UserInputType.Touch then
+            dragInput, dragStart, moved = input, input.Position, false
+            startPos = Mini.AbsolutePosition - Gui.AbsolutePosition + Mini.AbsoluteSize / 2
+        end
+    end)
+
+    minimize.Activated:Connect(function()
+        Main.Visible = false
+        Mini.Visible = true
+    end)
+    close.Activated:Connect(function()
+        if DRX.CleanupBackend then pcall(DRX.CleanupBackend) end
+        DRX.UICleanup()
+    end)
+end
 
 table.insert(Connections, UIS.InputChanged:Connect(function(input)
     if not dragInput then return end
@@ -559,9 +622,10 @@ table.insert(Connections, UIS.InputChanged:Connect(function(input)
     if math.abs(delta.X) > 5 or math.abs(delta.Y) > 5 then moved = true end
     if moved then
         local size = Gui.AbsoluteSize
-        Logo.Position = UDim2.fromOffset(
-            math.clamp(startPos.X + delta.X, 0, math.max(0, size.X - Logo.AbsoluteSize.X)),
-            math.clamp(startPos.Y + delta.Y, 0, math.max(0, size.Y - Logo.AbsoluteSize.Y)))
+        miniPosition = UDim2.fromOffset(
+            math.clamp(startPos.X + delta.X, 30, math.max(30, size.X - 30)),
+            math.clamp(startPos.Y + delta.Y, 30, math.max(30, size.Y - 30)))
+        Mini.Position = miniPosition
     end
 end))
 
@@ -575,77 +639,54 @@ table.insert(Connections, UIS.InputEnded:Connect(function(input)
     end
 end))
 
-Minimize.Activated:Connect(function()
-    Tween(MainScale, 0.2, {Scale = 0.5})
-    task.wait(0.2)
-    Main.Visible = false
-    Logo.Visible = true
-end)
-
-Close.Activated:Connect(function()
-    if DRX.CleanupBackend then pcall(DRX.CleanupBackend) end
-    for _, c in ipairs(Connections) do c:Disconnect() end
-    Gui:Destroy()
-end)
+-- FPS, ping, dan sinkron status switch
+local frames, since = 0, os.clock()
+table.insert(Connections, RunService.RenderStepped:Connect(function()
+    frames = frames + 1
+    local now = os.clock()
+    if now - since < 0.5 then return end
+    local fps = math.floor(frames / (now - since) + 0.5)
+    frames, since = 0, now
+    if not Main or not Main.Visible then return end
+    local ok, ping = pcall(function() return Stats.Network.ServerStatsItem["Data Ping"]:GetValue() end)
+    if not ok then ok, ping = pcall(function() return Player:GetNetworkPing() * 1000 end) end
+    FpsLabel.Text = "FPS: " .. fps
+    PingLabel.Text = "Ping: " .. (ok and math.floor(ping + 0.5) or "--") .. "ms"
+    for _, sync in ipairs(Switches) do sync() end
+end))
 
 table.insert(Connections, Player.CharacterAdded:Connect(function()
     task.wait(0.6)
     if DRX.OnCharacterAdded then pcall(DRX.OnCharacterAdded) end
 end))
 
-local function UpdateResponsive()
-    local camera = workspace.CurrentCamera
-    if not camera then return end
-    local width = camera.ViewportSize.X < 600 and 104 or 150
-    Sidebar.Size = UDim2.new(0, width, 1, 0)
-    Content.Position = UDim2.new(0, width, 0, 0)
-    Content.Size = UDim2.new(1, -width, 1, 0)
-end
-
 if workspace.CurrentCamera then
     table.insert(Connections,
-        workspace.CurrentCamera:GetPropertyChangedSignal("ViewportSize"):Connect(UpdateResponsive))
+        workspace.CurrentCamera:GetPropertyChangedSignal("ViewportSize"):Connect(function()
+            if Gui.Parent then Build() end
+        end))
 end
 
-UpdateResponsive()
-RefreshNavigation()
-RenderPage()
-
+-- splash
+computeScale()
 local Splash = Make("Frame", {
     AnchorPoint = Vector2.new(0.5, 0.5), Position = UDim2.fromScale(0.5, 0.5),
-    Size = UDim2.fromOffset(250, 150), BorderSizePixel = 0
+    Size = P(560, 380), BackgroundColor3 = Theme.Background, BorderSizePixel = 0
 }, Gui)
-Bind(Splash, "BackgroundColor3", "Background")
-Corner(Splash, 18)
-Stroke(Splash, "Accent", 2)
+Corner(Splash, 44)
+Stroke(Splash, Theme.Accent, 4)
+Logo(Splash, 280, 115, 78)
+Label(Splash, "DRX HUB", 52, 0, 210, 560, 60, Theme.Text, Enum.Font.GothamBlack, Enum.TextXAlignment.Center)
+Label(Splash, T("Loading"), 24, 0, 272, 560, 34, Theme.Muted, nil, Enum.TextXAlignment.Center)
+local bar = Box(Splash, 60, 325, 440, 14, Theme.Panel2, 7)
+local fill = Box(bar, 0, 0, 0, 14, Theme.Accent, 7)
+Tween(fill, 1.4, {Size = P(440, 14)}, Enum.EasingStyle.Sine, Enum.EasingDirection.InOut)
 
-local Runner = Label(Splash, "🐎", 40, UDim2.new(0, 15, 0, 14), UDim2.fromOffset(50, 50))
-local title = Label(Splash, "⚡ DRX HUB ⚡", 22, UDim2.new(0, 0, 0, 70), UDim2.new(1, 0, 0, 30), Enum.Font.GothamBlack)
-title.TextXAlignment = Enum.TextXAlignment.Center
-local loading = Label(Splash, T("Loading"), 10, UDim2.new(0, 0, 0, 102), UDim2.new(1, 0, 0, 18), nil, "Muted")
-loading.TextXAlignment = Enum.TextXAlignment.Center
-
-local bar = Make("Frame", {Position = UDim2.new(0, 20, 1, -20), Size = UDim2.new(1, -40, 0, 6), BorderSizePixel = 0}, Splash)
-Bind(bar, "BackgroundColor3", "Panel2")
-Corner(bar, 3)
-local fill = Make("Frame", {Size = UDim2.fromScale(0, 1), BorderSizePixel = 0}, bar)
-Bind(fill, "BackgroundColor3", "Accent")
-Corner(fill, 3)
-
-Tween(Runner, 1.6, {Position = UDim2.new(1, -65, 0, 14)}, Enum.EasingStyle.Sine, Enum.EasingDirection.InOut)
-Tween(fill, 1.6, {Size = UDim2.fromScale(1, 1)}, Enum.EasingStyle.Sine, Enum.EasingDirection.InOut)
-
-task.delay(1.8, function()
+task.delay(1.6, function()
     if not Gui.Parent then return end
     Splash:Destroy()
+    Build()
     OpenMain()
 end)
 
-task.spawn(function()
-    while Gui.Parent do
-        task.wait(math.random(6, 10))
-        if Gui.Parent then Lightning() end
-    end
-end)
-
-print("DRX HUB V" .. CONFIG.Version .. " (5 fitur) loaded.")
+print("DRX HUB UI V" .. CONFIG.Version .. " loaded.")
