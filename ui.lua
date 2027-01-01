@@ -1,7 +1,7 @@
 --========================================================
--- ui.lua | DRX HUB V6.0 | NEON RAIL UI
+-- ui.lua | DRX HUB V6.1 | NEON RAIL UI
 -- Fitur: Kamera Ketiga, Aimlock, Sun Shield, Kereta Cepat,
---        Mode Survivalist, Bring Item
+--        Mode Survivalist, Lari Cepat, Bring Item
 --========================================================
 
 local Players = game:GetService("Players")
@@ -20,7 +20,8 @@ local CONFIG = {
     Developer = "Ralz",
     Since = "29 December 2026",
     SupportedGame = "Dead Rails (Roblox)",
-    Version = "6.0",
+    Version = "6.1",
+    WalkSpeed = 24,      -- kecepatan jalan saat fitur ON (normal Roblox: 16)
     Lightning = false,   -- true = kilat saat fitur dinyalakan (gaya lama)
 }
 
@@ -56,6 +57,8 @@ local Words = {
         SunShield = "Sun Shield Vampir", SunShieldDesc = "Kebal sinar matahari + Minyak Ular & Perban.",
         TrainSpeed = "Kereta Cepat", TrainSpeedDesc = "Target kecepatan kereta 125 km/jam.",
         Survival = "Mode Survivalist", SurvivalDesc = "Info HP, pengingat heal, panah musuh belakang.",
+        WalkSpeed = "Jalan Cepat", WalkSpeedDesc = "Gerak lebih cepat tanpa Minyak Ular.",
+        SpeedLevel = "Kecepatan Jalan",
         Search = "Cari nama item...", NotFound = "Item tidak ditemukan.",
         Theme = "Warna Tema", Language = "Bahasa", Loading = "Memuat..."
     },
@@ -67,6 +70,8 @@ local Words = {
         SunShield = "Vampire Sun Shield", SunShieldDesc = "Immune to sunlight + Snake Oil & Bandage.",
         TrainSpeed = "Fast Train", TrainSpeedDesc = "Train speed target 125 km/h.",
         Survival = "Survivalist Mode", SurvivalDesc = "HP info, heal reminder, rear enemy arrow.",
+        WalkSpeed = "Walk Speed", WalkSpeedDesc = "Move faster without Snake Oil.",
+        SpeedLevel = "Walk Speed Level",
         Search = "Search item name...", NotFound = "No item found.",
         Theme = "Theme Color", Language = "Language", Loading = "Loading..."
     }
@@ -94,6 +99,36 @@ local function Tween(object, time, goal, style, direction)
     return tween
 end
 
+-- ═══ jalan cepat ═══
+local speedConn, speedHum, speedBefore
+
+local function stopSpeed()
+    if speedConn then speedConn:Disconnect() speedConn = nil end
+    if speedHum and speedBefore then
+        pcall(function() speedHum.WalkSpeed = speedBefore end)
+    end
+    speedHum, speedBefore = nil, nil
+    ToggleState.WalkSpeed = false
+    return true
+end
+
+local function startSpeed()
+    if speedConn then return true end
+    speedConn = RunService.Heartbeat:Connect(function()
+        local char = Player.Character
+        local hum = char and char:FindFirstChildOfClass("Humanoid")
+        if not hum then return end
+        if hum ~= speedHum then speedHum, speedBefore = hum, nil end
+        -- 0 = game sedang menahan karaktermu, jangan dipaksa
+        -- kalau game memberi kecepatan lebih tinggi (lari), dibiarkan
+        if hum.WalkSpeed > 0 and hum.WalkSpeed < CONFIG.WalkSpeed then
+            if hum.WalkSpeed ~= speedBefore then speedBefore = hum.WalkSpeed end
+            hum.WalkSpeed = CONFIG.WalkSpeed
+        end
+    end)
+    return true
+end
+
 -- ═══ bersihkan versi lama ═══
 if DRX.UICleanup then pcall(DRX.UICleanup) end
 for _, name in ipairs({"DRX_HUB_V4", "DRX_HUB_V5", "DRX_HUB_V6"}) do
@@ -110,6 +145,7 @@ DRX.Gui = Gui
 local Connections = {}
 DRX.Connections = DRX.Connections or {}
 DRX.UICleanup = function()
+    stopSpeed()
     for _, c in ipairs(Connections) do c:Disconnect() end
     Connections = {}
     Gui:Destroy()
@@ -212,6 +248,11 @@ local function shield(parent, cx, cy, color)
 end
 
 local Icons = {}
+function Icons.WalkSpeed(p, x, y)
+    local c = rgb(255, 145, 60)
+    Path(p, {{x - 6, y - 26}, {x + 20, y}, {x - 6, y + 26}}, 8, c)
+    Path(p, {{x - 30, y - 26}, {x - 4, y}, {x - 30, y + 26}}, 8, c)
+end
 function Icons.CamLock(p, x, y)
     local c = rgb(90, 200, 255)
     Path(p, {{x - 32, y - 16}, {x - 14, y - 16}, {x - 8, y - 27}, {x + 8, y - 27}, {x + 14, y - 16},
@@ -338,6 +379,9 @@ local function Lightning()
 end
 
 local function runToggle(key, state)
+    if key == "WalkSpeed" then
+        if state then return startSpeed() else return stopSpeed() end
+    end
     if DRX.HandleToggle then
         return DRX.HandleToggle(key, state) ~= false
     elseif DRX.ToggleHandlers and DRX.ToggleHandlers[key] then
@@ -415,10 +459,10 @@ function Pages.Information()
 end
 
 function Pages.MainMenu()
-    for i, key in ipairs({"CamLock", "AimLock", "SunShield", "TrainSpeed", "Survival"}) do
+    for i, key in ipairs({"CamLock", "AimLock", "SunShield", "TrainSpeed", "Survival", "WalkSpeed"}) do
         ToggleCard(key, i)
     end
-    return 5 * 119 - 15
+    return 6 * 119 - 15
 end
 
 function Pages.BringItem()
@@ -487,6 +531,10 @@ function Pages.Setting()
     end
     choices("Theme", ThemeOrder, CurrentTheme, function(v) return v end, function(name)
         CurrentTheme, Theme = name, Themes[name]
+        task.defer(Build)
+    end)
+    choices("SpeedLevel", {20, 24, 28}, CONFIG.WalkSpeed, tostring, function(v)
+        CONFIG.WalkSpeed = v
         task.defer(Build)
     end)
     choices("Language", {"ID", "EN"}, Language,
